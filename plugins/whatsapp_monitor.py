@@ -28,6 +28,7 @@ import sys
 import threading
 import time
 from typing import Any, Optional
+import unicodedata
 
 try:
     from google import genai
@@ -106,6 +107,7 @@ _active_mode = "inactive"
 _current_interval_s = DEFAULT_INTERVAL_SECONDS
 _state_lock = threading.Lock()
 _seen_keys: OrderedDict[tuple[str, str], float] = OrderedDict()
+_active_toast_by_id: dict[Any, tuple[str, str]] = {}
 _pending_announcements: list[tuple[str, str]] = []
 _last_diag_ts: dict[str, float] = {}
 
@@ -113,8 +115,26 @@ _last_diag_ts: dict[str, float] = {}
 def _reset_dedupe_cache() -> None:
     with _state_lock:
         _seen_keys.clear()
+        _active_toast_by_id.clear()
         _pending_announcements.clear()
         _last_diag_ts.clear()
+
+
+def _clean_for_speech(text: str) -> str:
+    """
+    Sanitize text for spoken TTS / Gemini Live:
+    - Converts Unicode Mathematical Bold/Italic letters (e.g. '𝐊𝐈𝐒𝐇𝐀𝐍𝐓𝐇') to plain ASCII ('KISHANTH') via NFKD.
+    - Strips emojis, variation selectors, combining marks, and non-spoken symbol characters.
+    - Collapses extra whitespace.
+    """
+    raw = unicodedata.normalize("NFKD", str(text or ""))
+    out_chars: list[str] = []
+    for ch in raw:
+        cat = unicodedata.category(ch)
+        if cat.startswith(("L", "N")) or ch.isspace() or ch in ".,!?'-:":
+            out_chars.append(ch)
+    cleaned = re.sub(r"\s+", " ", "".join(out_chars)).strip(" ,-:")
+    return cleaned
 
 
 def _diag_log(tag: str, msg: str, throttle_s: float = _DIAG_THROTTLE_S) -> None:
@@ -154,6 +174,18 @@ def _parse_toast_texts(texts: list[str]) -> tuple[str, str]:
     return sender, message
 
 
+def sync_active_toast_ids(active_ids: set[Any]) -> None:
+    """
+    Prune `_active_toast_by_id` to only notification IDs currently sitting in
+    Windows Notification Center so dismissed toasts clear naturally while
+    persistent unread toasts are never re-reported every 15s.
+    """
+    with _state_lock:
+        stale = [nid for nid in _active_toast_by_id if nid not in active_ids]
+        for nid in stale:
+            _active_toast_by_id.pop(nid, None)
+
+
 def should_report_message(
     sender: str,
     message: str = "",
@@ -161,12 +193,13 @@ def should_report_message(
     window_s: float = _DEDUPE_WINDOW_S,
 ) -> bool:
     """
-    Time-windowed content-signature deduplication helper.
-
-    Suppresses only if the exact `(sender, normalized_message)` pair was already
-    reported within `window_s` (default 15s). Never permanently blocks repeated
-    short messages (e.g. "Ok", "Hi") and never blocks a new message body just
-    because Windows/WhatsApp reused the same `notif_id`.
+    Hybrid deduplication helper:
+    1. If `notif_id` is currently tracked as an active toast in Notification Center
+       and its `(sender, normalized_message)` has NOT changed, suppress forever
+       until the toast is dismissed or its text updates.
+    2. If the same `notif_id` updates with a NEW message body, report immediately.
+    3. For new `notif_id`s (or UIA fallback where `notif_id is None`), deduplicate
+       `(sender, normalized_message)` within `window_s` (default 15s).
     """
     s_norm = _normalize_text(sender, limit=64)
     m_norm = _normalize_text(message, limit=120)
@@ -175,6 +208,18 @@ def should_report_message(
     now = time.monotonic()
     content_key = (s_norm, m_norm)
     with _state_lock:
+        if notif_id is not None:
+            prev_sig = _active_toast_by_id.get(notif_id)
+            if prev_sig == content_key:
+                return False
+            # New notif_id or updated message body on the same notif_id
+            _active_toast_by_id[notif_id] = content_key
+            if prev_sig is not None:
+                # Explicitly updated grouped toast -> bypass 15s window & report immediately
+                _seen_keys[content_key] = now
+                _seen_keys.move_to_end(content_key)
+                return True
+
         # Prune expired entries so cache stays fresh and bounded
         expired = [k for k, ts in _seen_keys.items() if (now - ts) >= window_s]
         for k in expired:
@@ -326,12 +371,19 @@ def _deliver_report(player, sender: str, message: str, auto_reply: bool = False)
         except Exception:
             pass
 
-    spoken = f"New message from {sender} on WhatsApp, Yathish."
-    if _is_muted(player) or _is_ptt_active(player):
-        _queue_announcement(sender, spoken)
-        _diag_log("queued_spoken", f"[WA_MONITOR] Queued spoken alert for {sender} (muted/PTT active).", throttle_s=3.0)
+    speech_sender = _clean_for_speech(sender) or "someone"
+    spoken = f"New message from {speech_sender} on WhatsApp, Yathish."
+    muted = _is_muted(player)
+    ptt = _is_ptt_active(player)
+    if muted or ptt:
+        _queue_announcement(speech_sender, spoken)
+        _diag_log(
+            "queued_spoken",
+            f"[WA_MONITOR] Queued spoken alert for {speech_sender} (muted={muted}, ptt={ptt}).",
+            throttle_s=3.0,
+        )
     elif not _speak_announcement(player, spoken):
-        _queue_announcement(sender, spoken)
+        _queue_announcement(speech_sender, spoken)
 
     if auto_reply and _send_whatsapp:
         reply_text = _generate_dynamic_reply(sender, message)
@@ -344,18 +396,28 @@ def _deliver_report(player, sender: str, message: str, auto_reply: bool = False)
 
 
 def _speak_announcement(player, text: str) -> bool:
+    clean_text = _clean_for_speech(text) or text
+    print(f"[WA_MONITOR] Speaking announcement: {clean_text}")
     if player is None:
         return True
+    if hasattr(player, "write_log"):
+        try:
+            player.write_log(f"SYS: [WA_MONITOR] Speaking announcement: {clean_text}")
+        except Exception:
+            pass
     say_fn = getattr(player, "request_say", None)
     if not callable(say_fn):
+        print("[WA_MONITOR] ERROR: player.request_say is not available.")
         return False
     try:
-        res = say_fn(text)
+        prompt = f"Say aloud briefly right now in English (do not call any tool): {clean_text}"
+        res = say_fn(prompt)
         if res is False:
+            print("[WA_MONITOR] request_say returned False (busy/offline); queued for retry.")
             return False
         return True
     except Exception as exc:
-        _diag_log("speak_err", f"[WA_MONITOR] Spoken announcement busy/failed (will retry): {exc}", throttle_s=5.0)
+        print(f"[WA_MONITOR] ERROR spoken announcement failed: {exc}")
         return False
 
 
@@ -436,6 +498,7 @@ def _whatsapp_monitor_loop(
                 items: list[dict[str, Any]] = []
                 if use_toast:
                     items = loop.run_until_complete(_get_whatsapp_toast_notifications())
+                    sync_active_toast_ids({n.get("id") for n in items if n.get("id") is not None})
                 elif _active_mode == "uia_unread_fallback":
                     items = _scan_uia_unread_senders()
 

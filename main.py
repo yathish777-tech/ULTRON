@@ -983,32 +983,76 @@ class VISIONLive:
         except Exception as _wa_exc:
             print(f"[WA_MONITOR] Failed to auto-start: {_wa_exc}")
 
-    def plugin_say(self, instruction: str) -> None:
+    def _speak_sapi_fallback(self, text: str) -> bool:
+        """Offline Windows SAPI TTS fallback when Gemini Live session is unavailable."""
+        if sys.platform != "win32":
+            return False
+        clean = " ".join((text or "").replace("'", " ").replace('"', " ").split())
+        if "do not call any tool):" in clean.lower():
+            clean = clean.split(":", 1)[1].strip()
+        if not clean:
+            return False
+        try:
+            import subprocess as _sp
+
+            ps_cmd = (
+                "Add-Type -AssemblyName System.Speech; "
+                "$s = New-Object System.Speech.Synthesis.SpeechSynthesizer; "
+                f"$s.Speak('{clean}')"
+            )
+            threading.Thread(
+                target=lambda: _sp.run(
+                    ["powershell", "-NoProfile", "-Command", ps_cmd],
+                    capture_output=True,
+                    timeout=15,
+                    creationflags=getattr(_sp, "CREATE_NO_WINDOW", 0x08000000),
+                ),
+                daemon=True,
+                name="vision-sapi-fallback",
+            ).start()
+            print(f"[PluginSay] Dispatched via Windows SAPI fallback: {clean[:80]}")
+            return True
+        except Exception as exc:
+            print(f"[PluginSay] SAPI fallback error: {exc}")
+            return False
+
+    def plugin_say(self, instruction: str) -> bool:
         """
-        Thread-safe speech channel for plugins: lets a plugin ask VISION to
-        say something short WHILE its run() is still executing (plugins block
-        their executor thread, so they can't speak through the tool response
-        until they finish). The instruction is injected into the Live session
-        exactly like a proactive check-in; Gemini phrases it naturally in the
-        user's language. Silently a no-op when no session is connected.
+        Thread-safe proactive speech channel for plugins & background monitors.
+        Dispatches an audio turn to the active Gemini Live session (clearing any
+        stale `_interrupted` flag so playback audio is never discarded), or falls
+        back to Windows SAPI TTS when no Live session is connected.
+        Returns True if dispatched, False otherwise.
         """
+        text = (instruction or "").strip()
+        if not text:
+            return False
+
         loop = getattr(self, "_loop", None)
         if not loop or not self.session:
-            return
+            print(f"[PluginSay] Live session unavailable; trying SAPI fallback for: {text[:80]}")
+            return self._speak_sapi_fallback(text)
+
+        # Ensure a prior user interrupt cannot silently swallow this proactive announcement
+        self._interrupted = False
 
         async def _say():
             try:
                 await self.session.send_client_content(
-                    turns={"parts": [{"text": instruction}]},
+                    turns={"parts": [{"text": text}]},
                     turn_complete=True,
                 )
+                print(f"[PluginSay] Sent proactive Live audio turn: {text[:80]}")
             except Exception as e:
-                print(f"[PluginSay] {e}")
+                print(f"[PluginSay] Live send failed ({e}); falling back to SAPI.")
+                self._speak_sapi_fallback(text)
 
         try:
             asyncio.run_coroutine_threadsafe(_say(), loop)
+            return True
         except Exception as e:
-            print(f"[PluginSay] {e}")
+            print(f"[PluginSay] Schedule error ({e}); falling back to SAPI.")
+            return self._speak_sapi_fallback(text)
 
     def _make_remote_key(self):
         """Called from Qt main thread when user presses Remote Control."""
