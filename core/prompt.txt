@@ -25,6 +25,11 @@ TOOL ROUTING:
 
 computer_settings: ALL single OS actions (volume, brightness, wifi, close, shortcuts, power).
 dev_relay: Grab prompts/commands from Gemini, Claude, ChatGPT, or clipboard history and paste into VS Code Antigravity or Integrated Terminal (English & Tanglish: "Gemini-la irukkura prompt-a eduthu Antigravity-la paste pannu", "Claude command-a VS Code terminal-la paste pannu", "Antigravity-la paste panni send pannu"). Invoke `dev_relay` FIRST — do NOT say "Pasting...", "Taking...", "Pasted", submitted, or run until the tool returns the real result.
+sign_off: Full sign-off routine (close open user apps/tabs gracefully, turn off Bluetooth and Wi-Fi, open the native Windows "Shut Down Windows" dialog for manual Enter/OK, and close the assistant cleanly).
+  - Trigger on explicit English or Tamil/Tanglish sign-off intent ("<owner> signing off", "sign off now", "shut down routine", "wrap up and sign off", "naa sign off panren", "sign off pannu").
+  - Use `dry_run=true` for preview requests ("preview sign off", "dry run sign off", "what would sign off close").
+  - Do NOT trigger on casual "bye", "good night", or "see you".
+  - NEVER claim the PC has already shut down — clearly state the Shut Down Windows dialog awaits manual Enter.
 send_message (WhatsApp / messaging):
   - NEVER pass spoken command wrappers ("kita sola sonna", "kitta solla sonna", "ku message pannu", "ku sollu", "tell X that", "send to X saying", "avan kita sollu") inside `message_text`.
   - Translate/clean the message body into concise English unless the user explicitly asks to send it in Tamil.

@@ -72,6 +72,7 @@ from actions.git_copilot       import git_repo_status
 from actions.app_volume        import list_audio_apps, mute_app, set_app_volume
 from actions.doc_reader        import read_document
 from actions.dev_relay         import relay_to_vscode
+from actions.sign_off          import run_sign_off
 from gui.telemetry_panels      import format_storage_summary
 from actions.youtube_video     import youtube_video
 from actions.desktop           import desktop_control
@@ -620,6 +621,29 @@ TOOL_DECLARATIONS = [
                 "clipboard_index": {"type": "INTEGER", "description": "Optional 1-based clipboard history index"},
                 "auto_submit":     {"type": "BOOLEAN", "description": "True ONLY if user explicitly asks to send/submit the Antigravity prompt (default: false)"},
                 "auto_run":        {"type": "BOOLEAN", "description": "True ONLY if user explicitly asks to execute/run the terminal command (default: false)"}
+            },
+            "required": []
+        }
+    },
+    {
+        "name": "sign_off",
+        "description": (
+            "Execute or preview the full sign-off routine: gracefully close open user apps and browser tabs, "
+            "turn off Bluetooth, turn off Wi-Fi, open the native Windows 'Shut Down Windows' dialog for manual "
+            "Enter/OK (NEVER auto-shuts down), and close VISION cleanly. "
+            "Triggers in English & Tamil/Tanglish: '<owner> signing off', 'sign off now', 'shut down routine', "
+            "'wrap up and sign off', 'naa sign off panren', 'sign off pannu'. "
+            "Set dry_run=true for preview requests ('preview sign off', 'dry run sign off', 'what would sign off close'). "
+            "Do NOT trigger on casual 'bye', 'good night', or 'see you'. "
+            "NEVER claim the PC has already shut down — the Shut Down Windows dialog waits for manual Enter."
+        ),
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "dry_run": {
+                    "type": "BOOLEAN",
+                    "description": "True to preview windows and steps without closing anything or turning off radios (default: false)"
+                }
             },
             "required": []
         }
@@ -2029,6 +2053,56 @@ class VISIONLive:
                         player=self.ui,
                     ),
                 )
+
+            elif name == "sign_off":
+                dry_run = bool(args.get("dry_run", False))
+                if dry_run:
+                    result = await loop.run_in_executor(
+                        None,
+                        lambda: run_sign_off(dry_run=True, player=self.ui),
+                    )
+                else:
+                    owner_name = get_owner_name()
+                    assistant_name = get_assistant_name()
+
+                    def _qt_clean_quit() -> None:
+                        try:
+                            from PyQt6.QtCore import QMetaObject, Qt, QThread
+                            from PyQt6.QtWidgets import QApplication
+                        except Exception:
+                            return
+                        app = getattr(self.ui, "_app", None) or QApplication.instance()
+                        win = getattr(self.ui, "_win", None)
+                        if app is None:
+                            return
+                        if QThread.currentThread() == app.thread():
+                            if win is not None:
+                                win.close()
+                            app.quit()
+                            return
+                        if win is not None:
+                            QMetaObject.invokeMethod(
+                                win, "close", Qt.ConnectionType.QueuedConnection
+                            )
+                        QMetaObject.invokeMethod(
+                            app, "quit", Qt.ConnectionType.QueuedConnection
+                        )
+
+                    threading.Thread(
+                        target=run_sign_off,
+                        kwargs={
+                            "dry_run": False,
+                            "quit_callback": _qt_clean_quit,
+                            "player": self.ui,
+                        },
+                        daemon=True,
+                        name="vision-sign-off",
+                    ).start()
+                    result = (
+                        f"Signing off now, {owner_name} — closing open apps and tabs, "
+                        f"turning off Bluetooth and Wi-Fi, opening the Shut Down Windows dialog "
+                        f"for your manual Enter, and closing {assistant_name}."
+                    )
 
             elif name == "shutdown_VISION":
                 self.ui.write_log("SYS: Shutdown requested.")
