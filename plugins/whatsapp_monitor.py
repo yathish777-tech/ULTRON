@@ -9,10 +9,13 @@ Dual detection strategy:
    for unread indicators without stealing foreground focus.
 
 Defaults:
-- Poll interval: 2.5s (lightweight, instant exit via threading.Event)
+- Poll interval: 1.0s (lightweight, instant exit via threading.Event)
 - Notify-only (`auto_reply=False`)
-- Deduplicates `(sender, snippet)` keys in a bounded cache
-- Respects mute state and queues spoken alerts during active PTT until PTT ends.
+- Deduplicates `(sender, normalized_message)` within a 15s time window so reused
+  `notif_id`s with new messages report immediately, and repeated short replies
+  ("Ok", "Hi") report again after the cooldown window.
+- Respects mute state and queues spoken alerts during active PTT / busy / errors
+  with retry/flush so announcements are never dropped silently.
 """
 from __future__ import annotations
 
@@ -23,6 +26,7 @@ from pathlib import Path
 import re
 import sys
 import threading
+import time
 from typing import Any, Optional
 
 try:
@@ -59,8 +63,12 @@ except ImportError:
     auto = None  # type: ignore
     _UIA_AVAILABLE = False
 
-DEFAULT_INTERVAL_SECONDS = 2.5
+DEFAULT_INTERVAL_SECONDS = 1.0
+_DEDUPE_WINDOW_S = 15.0
 _MAX_SEEN_KEYS = 200
+_MAX_PENDING_ANNOUNCEMENTS = 20
+_DIAG_THROTTLE_S = 30.0
+_TOAST_RETRY_S = 60.0
 _UNREAD_RE = re.compile(r"\b(\d+)\s+unread\s+message", re.IGNORECASE)
 
 PLUGIN = {
@@ -80,7 +88,7 @@ PLUGIN = {
             },
             "interval_seconds": {
                 "type": "NUMBER",
-                "description": "Optional polling interval in seconds (default 2.5s).",
+                "description": "Optional polling interval in seconds (default 1.0s).",
             },
             "auto_reply": {
                 "type": "BOOLEAN",
@@ -97,32 +105,85 @@ _monitoring_active = False
 _active_mode = "inactive"
 _current_interval_s = DEFAULT_INTERVAL_SECONDS
 _state_lock = threading.Lock()
-_seen_keys: OrderedDict[tuple[str, ...], bool] = OrderedDict()
+_seen_keys: OrderedDict[tuple[str, str], float] = OrderedDict()
 _pending_announcements: list[tuple[str, str]] = []
+_last_diag_ts: dict[str, float] = {}
 
 
 def _reset_dedupe_cache() -> None:
     with _state_lock:
         _seen_keys.clear()
         _pending_announcements.clear()
+        _last_diag_ts.clear()
 
 
-def should_report_message(sender: str, message: str = "", notif_id: Any = None) -> bool:
+def _diag_log(tag: str, msg: str, throttle_s: float = _DIAG_THROTTLE_S) -> None:
+    now = time.monotonic()
+    with _state_lock:
+        prev = _last_diag_ts.get(tag, -1e9)
+        if now - prev < throttle_s:
+            return
+        _last_diag_ts[tag] = now
+    print(msg)
+
+
+def _normalize_text(val: str, limit: int = 120) -> str:
+    return re.sub(r"\s+", " ", (val or "")).strip().lower()[:limit]
+
+
+def _parse_toast_texts(texts: list[str]) -> tuple[str, str]:
     """
-    Bounded deduplication helper: returns True only the first time a given
-    `(sender, snippet)` (or toast `notif_id`) is seen.
+    Parse all AdaptiveText elements from a WhatsApp toast notification cleanly.
+    Handles 1-line, 2-line, multi-line, and group messages (e.g. 'Project: Faahhh').
     """
-    s_norm = (sender or "").strip().lower()
-    m_norm = (message or "").strip()[:80].lower()
+    cleaned = [re.sub(r"\s+", " ", str(t)).strip() for t in (texts or []) if str(t or "").strip()]
+    if not cleaned:
+        return "", ""
+    # Skip generic leading app label when real sender + body follow
+    if cleaned[0].lower() == "whatsapp" and len(cleaned) >= 2:
+        cleaned = cleaned[1:]
+    if len(cleaned) == 1:
+        line = cleaned[0]
+        if ":" in line:
+            head, tail = line.split(":", 1)
+            if head.strip() and tail.strip():
+                return head.strip()[:64], tail.strip()[:200]
+        return line[:64], ""
+    sender = cleaned[0][:64]
+    message = " - ".join(cleaned[1:])[:200]
+    return sender, message
+
+
+def should_report_message(
+    sender: str,
+    message: str = "",
+    notif_id: Any = None,
+    window_s: float = _DEDUPE_WINDOW_S,
+) -> bool:
+    """
+    Time-windowed content-signature deduplication helper.
+
+    Suppresses only if the exact `(sender, normalized_message)` pair was already
+    reported within `window_s` (default 15s). Never permanently blocks repeated
+    short messages (e.g. "Ok", "Hi") and never blocks a new message body just
+    because Windows/WhatsApp reused the same `notif_id`.
+    """
+    s_norm = _normalize_text(sender, limit=64)
+    m_norm = _normalize_text(message, limit=120)
     if not s_norm:
         return False
-    key: tuple[str, ...] = (s_norm, m_norm) if not notif_id else (f"id:{notif_id}", s_norm, m_norm)
-    content_key: tuple[str, ...] = (s_norm, m_norm)
+    now = time.monotonic()
+    content_key = (s_norm, m_norm)
     with _state_lock:
-        if key in _seen_keys or content_key in _seen_keys:
+        # Prune expired entries so cache stays fresh and bounded
+        expired = [k for k, ts in _seen_keys.items() if (now - ts) >= window_s]
+        for k in expired:
+            _seen_keys.pop(k, None)
+        last_ts = _seen_keys.get(content_key)
+        if last_ts is not None and (now - last_ts) < window_s:
             return False
-        _seen_keys[key] = True
-        _seen_keys[content_key] = True
+        _seen_keys[content_key] = now
+        _seen_keys.move_to_end(content_key)
         while len(_seen_keys) > _MAX_SEEN_KEYS:
             _seen_keys.popitem(last=False)
     return True
@@ -179,14 +240,17 @@ async def _get_whatsapp_toast_notifications() -> list[dict[str, Any]]:
             if "whatsapp" not in app_name.lower() and "whatsapp" not in app_id.lower():
                 continue
             texts = [t.text for b in n.notification.visual.bindings for t in b.get_text_elements()]
-            if texts:
+            sender, message = _parse_toast_texts(texts)
+            if sender:
                 results.append({
                     "id": n.id,
-                    "sender": (texts[0] or "").strip(),
-                    "message": (texts[1] if len(texts) > 1 else "").strip(),
+                    "sender": sender,
+                    "message": message,
                 })
-        except Exception:
-            pass
+            else:
+                _diag_log("toast_empty_text", f"[WA_MONITOR] Skipped WhatsApp toast id={n.id} with empty text elements.")
+        except Exception as exc:
+            _diag_log("toast_parse_err", f"[WA_MONITOR] Toast parse warning: {exc}")
     return results
 
 
@@ -233,6 +297,15 @@ def _is_muted(player) -> bool:
     return bool(getattr(player, "muted", False)) if player is not None else False
 
 
+def _queue_announcement(sender: str, spoken: str) -> None:
+    with _state_lock:
+        if _pending_announcements and _pending_announcements[-1] == (sender, spoken):
+            return
+        _pending_announcements.append((sender, spoken))
+        if len(_pending_announcements) > _MAX_PENDING_ANNOUNCEMENTS:
+            del _pending_announcements[: len(_pending_announcements) - _MAX_PENDING_ANNOUNCEMENTS]
+
+
 def _deliver_report(player, sender: str, message: str, auto_reply: bool = False) -> None:
     short_preview = (message[:60] + "...") if len(message) > 60 else message
     toast_text = f"New WhatsApp message from {sender}"
@@ -246,19 +319,19 @@ def _deliver_report(player, sender: str, message: str, auto_reply: bool = False)
             player.write_log(f"SYS: [WA_MONITOR] Reported new message from {sender}")
         except Exception:
             pass
+    # Dynamic Island toast ALWAYS fires immediately (regardless of mute or PTT)
     if player is not None and hasattr(player, "show_island_toast"):
         try:
             player.show_island_toast(toast_text)
         except Exception:
             pass
 
-    if not _is_muted(player):
-        spoken = f"New message from {sender} on WhatsApp, Yathish."
-        if _is_ptt_active(player):
-            with _state_lock:
-                _pending_announcements.append((sender, spoken))
-        else:
-            _speak_announcement(player, spoken)
+    spoken = f"New message from {sender} on WhatsApp, Yathish."
+    if _is_muted(player) or _is_ptt_active(player):
+        _queue_announcement(sender, spoken)
+        _diag_log("queued_spoken", f"[WA_MONITOR] Queued spoken alert for {sender} (muted/PTT active).", throttle_s=3.0)
+    elif not _speak_announcement(player, spoken):
+        _queue_announcement(sender, spoken)
 
     if auto_reply and _send_whatsapp:
         reply_text = _generate_dynamic_reply(sender, message)
@@ -270,25 +343,43 @@ def _deliver_report(player, sender: str, message: str, auto_reply: bool = False)
                 pass
 
 
-def _speak_announcement(player, text: str) -> None:
+def _speak_announcement(player, text: str) -> bool:
     if player is None:
-        return
+        return True
     say_fn = getattr(player, "request_say", None)
-    if callable(say_fn):
-        try:
-            say_fn(text)
-        except Exception as exc:
-            print(f"[WhatsApp Monitor] Spoken announcement failed: {exc}")
+    if not callable(say_fn):
+        return False
+    try:
+        res = say_fn(text)
+        if res is False:
+            return False
+        return True
+    except Exception as exc:
+        _diag_log("speak_err", f"[WA_MONITOR] Spoken announcement busy/failed (will retry): {exc}", throttle_s=5.0)
+        return False
 
 
 def _flush_pending_announcements(player) -> None:
     if _is_muted(player) or _is_ptt_active(player):
         return
     with _state_lock:
+        if not _pending_announcements:
+            return
         queued = list(_pending_announcements)
         _pending_announcements.clear()
-    for _sender, spoken in queued:
-        _speak_announcement(player, spoken)
+    remaining: list[tuple[str, str]] = []
+    for idx, (sender, spoken) in enumerate(queued):
+        if _is_muted(player) or _is_ptt_active(player):
+            remaining.extend(queued[idx:])
+            break
+        if not _speak_announcement(player, spoken):
+            remaining.extend(queued[idx:])
+            break
+    if remaining:
+        with _state_lock:
+            _pending_announcements[:0] = remaining
+            if len(_pending_announcements) > _MAX_PENDING_ANNOUNCEMENTS:
+                del _pending_announcements[:-_MAX_PENDING_ANNOUNCEMENTS]
 
 
 def _whatsapp_monitor_loop(
@@ -303,6 +394,13 @@ def _whatsapp_monitor_loop(
     try:
         use_toast = False
         toast_ok, toast_detail = loop.run_until_complete(_check_toast_access())
+        print(f"[WA_MONITOR] Toast listener access={toast_detail}")
+        if player is not None and hasattr(player, "write_log"):
+            try:
+                player.write_log(f"SYS: [WA_MONITOR] Toast listener access={toast_detail}")
+            except Exception:
+                pass
+
         if toast_ok:
             use_toast = True
             _active_mode = "toast_listener"
@@ -322,14 +420,27 @@ def _whatsapp_monitor_loop(
             except Exception:
                 pass
 
+        last_toast_retry = time.monotonic()
         while _monitoring_active and not _stop_event.is_set():
             _flush_pending_announcements(player)
             try:
+                # Periodically re-check toast listener if we fell back to UIA
+                if not use_toast and _WINSDK_AVAILABLE and (time.monotonic() - last_toast_retry) >= _TOAST_RETRY_S:
+                    last_toast_retry = time.monotonic()
+                    retry_ok, retry_detail = loop.run_until_complete(_check_toast_access())
+                    if retry_ok:
+                        use_toast = True
+                        _active_mode = "toast_listener"
+                        print(f"[WA_MONITOR] Toast listener restored (access={retry_detail}); switched back to toast_listener.")
+
                 items: list[dict[str, Any]] = []
                 if use_toast:
                     items = loop.run_until_complete(_get_whatsapp_toast_notifications())
                 elif _active_mode == "uia_unread_fallback":
                     items = _scan_uia_unread_senders()
+
+                if not items:
+                    _diag_log("empty_poll", f"[WA_MONITOR] Poll active (mode={_active_mode}, 0 WhatsApp items).")
 
                 for notif in items:
                     sender = str(notif.get("sender", "")).strip()
@@ -337,7 +448,12 @@ def _whatsapp_monitor_loop(
                     if should_report_message(sender, msg, notif_id=notif.get("id")):
                         _deliver_report(player, sender, msg, auto_reply=auto_reply)
             except Exception as exc:
-                print(f"[WhatsApp Monitor] Check error ({_active_mode}): {exc}")
+                _diag_log("poll_err", f"[WA_MONITOR] Check error ({_active_mode}): {exc}", throttle_s=10.0)
+                if use_toast and _UIA_AVAILABLE and find_existing_app_hwnd is not None:
+                    use_toast = False
+                    _active_mode = "uia_unread_fallback"
+                    last_toast_retry = time.monotonic()
+                    print(f"[WA_MONITOR] Switching to uia_unread_fallback after toast error: {exc}")
 
             if _stop_event.wait(interval_s):
                 break
