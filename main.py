@@ -393,14 +393,15 @@ TOOL_DECLARATIONS = [
     {
         "name": "run_work_mode",
         "description": (
-            "Run or list custom Work Modes and built-in routines (e.g. 'Coding Mode', 'Night Mode', 'Wrap Up', 'Thrisus Mode'). "
-            "Supports English & Tamil: 'turn on Thrisus Mode', 'Thrisus mode on pannu', 'start Coding Mode', 'list work modes'."
+            "Run, list, or open UI for custom Work Modes and built-in routines. "
+            "ALWAYS call this tool whenever the user says 'open <X> work mode', '<X> mode', "
+            "'turn on <X> mode', 'start <X> mode', '<X> mode on pannu', or 'list work modes'."
         ),
         "parameters": {
             "type": "OBJECT",
             "properties": {
                 "action": {"type": "STRING", "description": "run | list | open_ui (default: run)"},
-                "name":   {"type": "STRING", "description": "Mode name, e.g. 'Thrisus Mode', 'Coding Mode', 'Night Mode', 'Wrap Up'"}
+                "name":   {"type": "STRING", "description": "Mode name (fuzzy matched), e.g. 'VISION Mode', 'CT Mode', 'Coding Mode', 'Night Mode', 'Wrap Up'"}
             },
             "required": []
         }
@@ -1182,6 +1183,24 @@ class VISIONLive:
         self.ui.write_log(f"ERR: {tool_name} — {short}")
         self.speak(f"Sir, {tool_name} encountered an error. {short}")
 
+    def _build_tool_declarations(self) -> list[dict]:
+        decls = []
+        saved_names: list[str] = []
+        try:
+            saved_names = [m["name"] for m in list_modes() if m.get("name")]
+        except Exception:
+            pass
+        for t in TOOL_DECLARATIONS:
+            if t.get("name") == "run_work_mode" and saved_names:
+                t_copy = dict(t)
+                t_copy["description"] = (
+                    f"{t['description']} Currently saved modes: {', '.join(saved_names)}."
+                )
+                decls.append(t_copy)
+            else:
+                decls.append(t)
+        return decls + self._plugin_registry.get_tool_declarations()
+
     def _build_config(self) -> types.LiveConnectConfig:
         from datetime import datetime
 
@@ -1231,7 +1250,7 @@ class VISIONLive:
             output_audio_transcription={},
             input_audio_transcription={},
             system_instruction="\n".join(parts),
-            tools=[{"function_declarations": TOOL_DECLARATIONS + self._plugin_registry.get_tool_declarations()}],
+            tools=[{"function_declarations": self._build_tool_declarations()}],
             session_resumption=types.SessionResumptionConfig(),
             # Sliding-window compression: session never dies from a full context
             # window â€” VISION can stay in one conversation for hours

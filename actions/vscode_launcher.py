@@ -10,12 +10,22 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
 from typing import Any, Optional
 
 from memory.task_history import record_task
+
+_WIN_ABS_PATH_RE = re.compile(r"^[A-Za-z]:[\\/]")
+
+
+def _strip_quotes(val: Optional[str]) -> str:
+    txt = str(val or "").strip()
+    while len(txt) >= 2 and ((txt[0] == '"' and txt[-1] == '"') or (txt[0] == "'" and txt[-1] == "'")):
+        txt = txt[1:-1].strip()
+    return txt
 
 _SKIP_DIRS = {
     "node_modules",
@@ -63,9 +73,7 @@ def _resolve_root_map() -> dict[str, Path]:
 
 
 def _normalize_root_hint(root_hint: Optional[str]) -> Optional[Path]:
-    if not root_hint:
-        return None
-    raw = str(root_hint).strip()
+    raw = _strip_quotes(root_hint)
     if not raw:
         return None
     # Direct path passed programmatically (e.g. from Work Modes or tests)
@@ -115,7 +123,9 @@ def _default_search_roots() -> list[Path]:
 
 
 def _clean_folder_query(folder_name: str) -> str:
-    txt = (folder_name or "").strip().strip('"').strip("'")
+    txt = _strip_quotes(folder_name)
+    if _WIN_ABS_PATH_RE.match(txt):
+        return txt
     for noise in (" folder", " project", " directory", " repo", " ஃபோல்டர்", "-a", " la"):
         if txt.lower().endswith(noise):
             txt = txt[: -len(noise)].strip()
@@ -177,7 +187,10 @@ def resolve_vscode_folder(
     if not query:
         return {"path": None, "matches": [], "searched": [], "query": ""}
 
-    # If the caller passed an absolute directory directly, accept it
+    # If the caller passed an absolute directory directly, accept it without searching
+    if os.path.isdir(query):
+        direct_path = Path(query)
+        return {"path": direct_path, "matches": [direct_path], "searched": [str(direct_path.parent)], "query": query}
     direct_path = Path(query)
     if direct_path.is_absolute() and direct_path.is_dir():
         return {"path": direct_path, "matches": [direct_path], "searched": [str(direct_path.parent)], "query": query}

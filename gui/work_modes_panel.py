@@ -15,12 +15,14 @@ from PyQt6.QtWidgets import (
     QCheckBox,
     QComboBox,
     QDialog,
+    QFileDialog,
     QHBoxLayout,
     QLabel,
     QLineEdit,
     QListWidget,
     QListWidgetItem,
     QMessageBox,
+    QPlainTextEdit,
     QPushButton,
     QSpinBox,
     QVBoxLayout,
@@ -36,7 +38,14 @@ from gui.neuron_theme import (
     mono_font,
     ui_font,
 )
-from memory.work_modes import delete_mode, list_modes, save_mode
+from memory.work_modes import (
+    delete_mode,
+    is_windows_abs_path,
+    list_modes,
+    parse_folder_entry,
+    save_mode,
+    strip_path_quotes,
+)
 
 
 class WorkModesDialog(QDialog):
@@ -56,8 +65,8 @@ class WorkModesDialog(QDialog):
         self._modes: list[dict[str, Any]] = []
 
         self.setWindowTitle("VISION — Work Modes & Routines")
-        self.setMinimumSize(640, 440)
-        self.resize(680, 460)
+        self.setMinimumSize(660, 520)
+        self.resize(700, 540)
 
         root = QHBoxLayout(self)
         root.setContentsMargins(14, 14, 14, 14)
@@ -115,10 +124,27 @@ class WorkModesDialog(QDialog):
         self._apps_in.setPlaceholderText("e.g. VS Code, Chrome, WhatsApp")
         right.addWidget(self._apps_in)
 
-        right.addWidget(_row_label("VS Code Folders (root:folder, comma-separated)"))
+        right.addWidget(_row_label("VS Code Folders (full path or root:folder, comma-separated)"))
         self._folders_in = QLineEdit()
-        self._folders_in.setPlaceholderText("e.g. desktop:3MAN, d:VISION")
+        self._folders_in.setPlaceholderText("e.g. D:\\VISION\\VISION, desktop:3MAN")
         right.addWidget(self._folders_in)
+
+        files_hdr = QHBoxLayout()
+        files_hdr.addWidget(_row_label("Files / PDFs (one per line or Browse)"))
+        files_hdr.addStretch(1)
+        self._browse_files_btn = QPushButton("BROWSE PDF / FILE")
+        self._browse_files_btn.setFixedHeight(24)
+        self._browse_files_btn.setFont(mono_font(7, bold=True))
+        self._browse_files_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._browse_files_btn.clicked.connect(self._browse_files)
+        files_hdr.addWidget(self._browse_files_btn)
+        right.addLayout(files_hdr)
+
+        self._files_in = QPlainTextEdit()
+        self._files_in.setPlaceholderText("e.g. C:\\Users\\YATHISH\\OneDrive\\Desktop\\Report.pdf")
+        self._files_in.setFixedHeight(64)
+        self._files_in.setFont(mono_font(8))
+        right.addWidget(self._files_in)
 
         bri_row = QHBoxLayout()
         self._bri_chk = QCheckBox("Set Brightness (%)")
@@ -177,6 +203,11 @@ class WorkModesDialog(QDialog):
         in_css = build_input_stylesheet(self._theme, radius=5)
         for inp in (self._name_in, self._apps_in, self._folders_in):
             inp.setStyleSheet(in_css)
+        self._files_in.setStyleSheet(
+            f"QPlainTextEdit {{ background: {self._theme['BG']}; color: {self._theme['TEXT']}; "
+            f"border: 1px solid {self._theme['BORDER']}; border-radius: 5px; padding: 4px 6px; }}"
+        )
+        self._browse_files_btn.setStyleSheet(build_button_stylesheet(self._theme, "utility", radius=4, padding="0 8px"))
         self._new_btn.setStyleSheet(build_button_stylesheet(self._theme, "utility", radius=5, padding="0 8px"))
         self._del_btn.setStyleSheet(build_button_stylesheet(self._theme, "danger", radius=5, padding="0 8px"))
         self._run_btn.setStyleSheet(build_button_stylesheet(self._theme, "success", radius=5, padding="0 10px"))
@@ -209,10 +240,14 @@ class WorkModesDialog(QDialog):
         self._apps_in.setText(", ".join(mode.get("apps", [])))
         fparts = []
         for f in mode.get("vscode_folders", []):
-            rh = str(f.get("root_hint", "")).strip()
-            fl = str(f.get("folder", "")).strip()
-            fparts.append(f"{rh}:{fl}" if rh else fl)
+            rh = strip_path_quotes(f.get("root_hint", ""))
+            fl = strip_path_quotes(f.get("folder", ""))
+            if is_windows_abs_path(fl) or not rh:
+                fparts.append(fl)
+            else:
+                fparts.append(f"{rh}:{fl}")
         self._folders_in.setText(", ".join(fparts))
+        self._files_in.setPlainText("\n".join(strip_path_quotes(p) for p in mode.get("files", []) if strip_path_quotes(p)))
 
         bri = mode.get("brightness", None)
         if bri is not None:
@@ -240,6 +275,7 @@ class WorkModesDialog(QDialog):
             "name": "",
             "apps": [],
             "vscode_folders": [],
+            "files": [],
             "brightness": None,
             "ambient_sound": "off",
             "island_mode": "",
@@ -249,23 +285,38 @@ class WorkModesDialog(QDialog):
         })
         self._name_in.setFocus()
 
+    def _browse_files(self) -> None:
+        paths, _ = QFileDialog.getOpenFileNames(
+            self,
+            "Select PDFs or Files for Work Mode",
+            "",
+            "Documents (*.pdf *.docx *.xlsx *.pptx *.txt *.md);;All Files (*.*)",
+        )
+        if not paths:
+            return
+        existing = [strip_path_quotes(ln) for ln in self._files_in.toPlainText().splitlines() if strip_path_quotes(ln)]
+        seen = {p.lower() for p in existing}
+        for p in paths:
+            clean = strip_path_quotes(p)
+            if clean and clean.lower() not in seen:
+                existing.append(clean)
+                seen.add(clean.lower())
+        self._files_in.setPlainText("\n".join(existing))
+
     def _gather(self) -> dict[str, Any]:
         apps = [a.strip() for a in self._apps_in.text().split(",") if a.strip()]
         folders: list[dict[str, str]] = []
         for token in self._folders_in.text().split(","):
-            t = token.strip()
-            if not t:
-                continue
-            if ":" in t:
-                rh, fl = t.split(":", 1)
-                folders.append({"root_hint": rh.strip(), "folder": fl.strip()})
-            else:
-                folders.append({"root_hint": "", "folder": t})
+            parsed = parse_folder_entry(token)
+            if parsed is not None:
+                folders.append(parsed)
+        files = [strip_path_quotes(ln) for ln in self._files_in.toPlainText().splitlines() if strip_path_quotes(ln)]
         imode_txt = self._island_combo.currentText()
         return {
             "name": self._name_in.text().strip(),
             "apps": apps,
             "vscode_folders": folders,
+            "files": files,
             "brightness": self._bri_spin.value() if self._bri_chk.isChecked() else None,
             "ambient_sound": self._amb_combo.currentText(),
             "island_mode": "" if imode_txt == "(unchanged)" else imode_txt,
