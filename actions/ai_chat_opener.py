@@ -246,7 +246,7 @@ def open_ai_chat(
         try:
             res = open_app(parameters={"app_name": spec["open_name"]}, player=player)
             _log(f"[ai_chat] Launch result for {display}: {res}", player)
-            time.sleep(1.5)
+            time.sleep(2.3 if canonical == "gemini" else 1.5)
         except Exception:
             try:
                 webbrowser.open(spec["url"])

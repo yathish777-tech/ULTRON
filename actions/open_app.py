@@ -76,7 +76,7 @@ _FOCUS_PATTERNS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
     "visual studio code": (("visual studio code",), ("code.exe",)),
     "code":               (("visual studio code",), ("code.exe",)),
     "notepad":            (("notepad",), ("notepad.exe",)),
-    "gemini":             (("gemini",), ()),
+    "gemini":             (("gemini", "google gemini"), ()),
     "instagram":          (("instagram",), ("instagram.exe",)),
     "chrome":             (("google chrome",), ("chrome.exe",)),
     "google chrome":      (("google chrome",), ("chrome.exe",)),
@@ -156,10 +156,29 @@ def focus_existing_app_window(app_name: str) -> bool:
         return False
 
     try:
-        user32 = ctypes.windll.user32
-        matched_hwnd = ctypes.c_void_p(0)
+        from ctypes import wintypes
+
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        user32.IsWindowVisible.argtypes = [wintypes.HWND]
+        user32.IsWindowVisible.restype = wintypes.BOOL
+        user32.IsIconic.argtypes = [wintypes.HWND]
+        user32.IsIconic.restype = wintypes.BOOL
+        user32.GetWindowTextLengthW.argtypes = [wintypes.HWND]
+        user32.GetWindowTextLengthW.restype = ctypes.c_int
+        user32.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+        user32.GetWindowTextW.restype = ctypes.c_int
+        user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+        user32.GetWindowThreadProcessId.restype = wintypes.DWORD
+        user32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
+        user32.ShowWindow.restype = wintypes.BOOL
+        user32.SetForegroundWindow.argtypes = [wintypes.HWND]
+        user32.SetForegroundWindow.restype = wintypes.BOOL
+
+        matched_hwnd = None
+        matched_info = ""
+        candidates: list[str] = []
         pid_cache: dict[int, str] = {}
-        enum_proc = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
+        enum_proc = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
 
         def _proc_name(pid: int) -> str:
             if pid in pid_cache:
@@ -174,6 +193,7 @@ def focus_existing_app_window(app_name: str) -> bool:
             return name
 
         def _cb(hwnd, _lparam):
+            nonlocal matched_hwnd, matched_info
             if not user32.IsWindowVisible(hwnd):
                 return True
             length = user32.GetWindowTextLengthW(hwnd)
@@ -186,23 +206,29 @@ def focus_existing_app_window(app_name: str) -> bool:
             if not title_lc or title_lc in _IGNORED_SHELL_TITLES:
                 return True
 
-            pid_val = ctypes.c_ulong(0)
+            pid_val = wintypes.DWORD(0)
             user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid_val))
             pname = _proc_name(int(pid_val.value))
+            if len(candidates) < 20:
+                candidates.append(f"{title[:40]} ({pname or '?'})")
 
             title_hit = any(n in title_lc for n in title_needles)
             proc_hit = bool(pname and pname in proc_needles)
             if title_hit or proc_hit:
-                matched_hwnd.value = hwnd
+                matched_hwnd = hwnd
+                matched_info = f"title='{title[:50]}' proc='{pname or '?'}'"
                 return False
             return True
 
         user32.EnumWindows(enum_proc(_cb), 0)
-        if matched_hwnd.value:
+        if matched_hwnd:
             SW_RESTORE = 9
-            user32.ShowWindow(matched_hwnd.value, SW_RESTORE)
-            user32.SetForegroundWindow(matched_hwnd.value)
+            if user32.IsIconic(matched_hwnd):
+                user32.ShowWindow(matched_hwnd, SW_RESTORE)
+            user32.SetForegroundWindow(matched_hwnd)
+            print(f"[open_app] Matched '{app_name}' -> {matched_info}")
             return True
+        print(f"[open_app] No window matched '{app_name}' (candidates={candidates[:10]})")
     except Exception as exc:
         print(f"[open_app] focus_existing_app_window failed: {exc}")
     return False

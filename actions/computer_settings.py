@@ -1014,6 +1014,7 @@ ACTION_MAP: dict[str, Any] = {
     "screen_off":                   sleep_display,
     "pause_video":                  pause_video,
     "play_pause":                   pause_video,
+    "close":                        close_window,
     "close_app":                    close_app,
     "close_window":                 close_window,
     "full_screen":                  full_screen,
