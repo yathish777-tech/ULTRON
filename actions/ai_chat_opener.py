@@ -1,9 +1,16 @@
 """
-Open a specific chat or sidebar search in Gemini, ChatGPT, or Claude.
+Open a specific chat or Notebook in Gemini, ChatGPT, or Claude.
 
 Reuses focus-first window activation from `actions.open_app` so duplicate
 windows are not launched, and falls back gracefully if PyAutoGUI / pyperclip
 are unavailable. Supports English and Tamil intents.
+
+Note for Gemini:
+`Ctrl+Shift+O` opens a NEW chat in Gemini and focuses the prompt box, so we
+never use it for Gemini. Instead, Gemini uses optional UI Automation lookup
+(matching both Chats and Notebooks in the left sidebar) with a safe `Ctrl+F`
+find-in-page highlight + `Escape` fallback so `chat_name` is never typed into
+the message prompt box.
 """
 from __future__ import annotations
 
@@ -35,22 +42,22 @@ _AI_APPS: dict[str, dict[str, Any]] = {
         "display": "Gemini",
         "open_name": "gemini",
         "url": "https://gemini.google.com/app",
-        "search_hotkey": ("ctrl", "shift", "o"),
-        "alt_search_hotkey": ("ctrl", "f"),
+        "strategy": "sidebar_find",
+        "search_hotkey": ("ctrl", "f"),
     },
     "chatgpt": {
         "display": "ChatGPT",
         "open_name": "chatgpt",
         "url": "https://chatgpt.com/",
+        "strategy": "command_palette",
         "search_hotkey": ("ctrl", "k"),
-        "alt_search_hotkey": ("ctrl", "shift", "o"),
     },
     "claude": {
         "display": "Claude",
         "open_name": "claude",
         "url": "https://claude.ai/new",
+        "strategy": "command_palette",
         "search_hotkey": ("ctrl", "k"),
-        "alt_search_hotkey": ("ctrl", "f"),
     },
 }
 
@@ -104,6 +111,76 @@ def _paste_query(text: str) -> bool:
     return True
 
 
+def _try_uia_click_sidebar_item(chat_name: str) -> bool:
+    """
+    Attempt to locate and click a Chat or Notebook matching `chat_name` via
+    optional Windows UI Automation (`uiautomation` package).
+    """
+    try:
+        import uiautomation as auto  # type: ignore
+    except Exception:
+        return False
+
+    needle = chat_name.strip().lower()
+    if not needle:
+        return False
+
+    try:
+        win = auto.GetForegroundControl()
+        if win is None:
+            return False
+        for ctrl, _depth in auto.WalkControl(win, includeTop=False, maxDepth=12):
+            ctype = getattr(ctrl, "ControlTypeName", "")
+            if ctype not in ("ListItemControl", "HyperlinkControl", "ButtonControl", "TextControl"):
+                continue
+            name = (getattr(ctrl, "Name", "") or "").strip()
+            if name and needle in name.lower():
+                rect = getattr(ctrl, "BoundingRectangle", None)
+                if rect is not None and rect.width() > 0 and rect.height() > 0:
+                    ctrl.Click(simulateMove=False)
+                    return True
+    except Exception:
+        return False
+    return False
+
+
+def _navigate_gemini_sidebar(chat_name: str, player=None) -> str:
+    """
+    Navigate Gemini's left sidebar (Chats & Notebooks) safely without ever
+    triggering `Ctrl+Shift+O` (New Chat) or typing into the prompt box.
+    """
+    # 1. Try direct UI Automation click first (cleanest for both Chats & Notebooks)
+    if _try_uia_click_sidebar_item(chat_name):
+        _log(f"[ai_chat] Clicked Gemini sidebar item '{chat_name}' via UI Automation.", player)
+        return f"Opened Gemini chat/notebook '{chat_name}'."
+
+    if not _PYAUTOGUI:
+        _log(f"[ai_chat] PyAutoGUI unavailable; manual selection needed for '{chat_name}'.", player)
+        return (
+            f"Opened Gemini, but desktop automation is unavailable. "
+            f"Please click '{chat_name}' in the Chats or Notebooks sidebar."
+        )
+
+    # 2. Safe Ctrl+F Find-in-page flow: highlights the sidebar entry, dismisses Find
+    #    with Escape so focus stays on the matched link, and presses Enter to open it.
+    pyautogui.hotkey("ctrl", "f")
+    time.sleep(0.25)
+    _paste_query(chat_name)
+    time.sleep(0.35)
+    pyautogui.press("enter")
+    time.sleep(0.20)
+    pyautogui.press("escape")
+    time.sleep(0.20)
+    _log(
+        f"[ai_chat] Highlighted '{chat_name}' in Gemini via Ctrl+F (did not use Ctrl+Shift+O or prompt box).",
+        player,
+    )
+    return (
+        f"Opened Gemini and highlighted '{chat_name}' in the page/sidebar using Find. "
+        "Press Enter to open it if it was not selected automatically."
+    )
+
+
 def open_ai_chat(
     app_name: str = "",
     chat_name: str = "",
@@ -154,7 +231,17 @@ def open_ai_chat(
     if not raw_chat:
         return f"Opened {display}."
 
-    # Step 2: Search for the requested chat in the sidebar/command palette.
+    # Step 2: App-specific safe chat navigation.
+    if spec.get("strategy") == "sidebar_find":
+        try:
+            return _navigate_gemini_sidebar(raw_chat, player=player)
+        except Exception as exc:
+            _log(f"[ai_chat] Gemini sidebar navigation failed: {exc}", player)
+            return (
+                f"Opened Gemini, but could not jump to '{raw_chat}' ({exc}). "
+                "Please select it manually from the Chats or Notebooks sidebar."
+            )
+
     if not _PYAUTOGUI:
         _log(f"[ai_chat] PyAutoGUI unavailable; manual chat selection needed for '{raw_chat}'.", player)
         return (

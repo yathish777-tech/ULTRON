@@ -27,12 +27,16 @@ _VK_MAP: dict[str, int] = {
     "control": 0x11,
     "lctrl": 0xA2,
     "rctrl": 0xA3,
+    "right ctrl": 0xA3,
+    "right_ctrl": 0xA3,
     "shift": 0x10,
     "lshift": 0xA0,
     "rshift": 0xA1,
     "alt": 0x12,
     "lalt": 0xA4,
     "ralt": 0xA5,
+    "right alt": 0xA5,
+    "right_alt": 0xA5,
     "space": 0x20,
     "capslock": 0x14,
     "pause": 0x13,
@@ -57,20 +61,44 @@ for _ch in "abcdefghijklmnopqrstuvwxyz0123456789":
 
 def parse_hotkey(spec: str | None) -> dict[str, Any]:
     """
-    Parse a hotkey string (e.g. 'f8', 'ctrl+space', 'ctrl+shift+v') into VK codes.
+    Parse a hotkey string (e.g. 'f8', 'ctrl+space', 'right alt', 'vk:0xFF') into VK codes.
 
-    If 'fn' is requested, falls back to DEFAULT_GLOBAL_PTT_HOTKEY ('f8') with a
-    diagnostic note explaining that hardware Fn rarely exposes a Windows VK code.
+    If 'fn' is requested without a direct VK code ('vk:0xXX'), falls back to
+    DEFAULT_GLOBAL_PTT_HOTKEY ('f8') with a concise one-line diagnostic note.
     """
     raw = (spec or DEFAULT_GLOBAL_PTT_HOTKEY).strip().lower()
     note = ""
     if raw in ("", "fn"):
         if raw == "fn":
             note = (
-                "Hardware Fn key does not emit a standard Windows VK code; "
-                f"falling back to {DEFAULT_GLOBAL_PTT_HOTKEY.upper()}."
+                "Hardware Fn key is swallowed by most laptop firmware; falling back to "
+                f"{DEFAULT_GLOBAL_PTT_HOTKEY.upper()} (run scripts/probe_fn_key.py or set "
+                "'right alt' / 'ctrl+space' / 'vk:0xXX' in config/api_keys.json)."
             )
         raw = DEFAULT_GLOBAL_PTT_HOTKEY
+
+    # Direct virtual-key binding support (e.g., from scripts/probe_fn_key.py output)
+    if raw.startswith("vk:"):
+        try:
+            vk_val = int(raw[3:].strip(), 0)
+            if 1 <= vk_val <= 255:
+                return {
+                    "spec": raw,
+                    "display": f"VK:0x{vk_val:02X}",
+                    "vks": [vk_val],
+                    "note": "",
+                }
+        except ValueError:
+            pass
+
+    # Support multi-word single keys like "right alt" / "right ctrl"
+    if raw in _VK_MAP:
+        return {
+            "spec": raw,
+            "display": raw.upper(),
+            "vks": [_VK_MAP[raw]],
+            "note": note,
+        }
 
     parts = [p.strip() for p in raw.replace("-", "+").split("+") if p.strip()]
     vks: list[int] = []

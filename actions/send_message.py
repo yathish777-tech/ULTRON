@@ -302,10 +302,63 @@ def _get_latest_screenshot_path() -> Path | None:
     return max(images, key=lambda p: p.stat().st_mtime)
 
 
-def _copy_image_to_clipboard(image_path: Path) -> bool:
-    """Copy a local image file to the Windows clipboard via PowerShell System.Windows.Forms."""
+def _copy_image_to_clipboard(image_path: Path) -> tuple[bool, str]:
+    """
+    Copy a local image file to the Windows clipboard.
+
+    Primary: Pure Python PIL -> Win32 CF_DIB via ctypes (fast, no STA issue).
+    Fallback: PowerShell with explicit `-STA` flag and stderr diagnostics.
+    Returns (success, detail_message).
+    """
     if _get_os() != "windows":
-        return False
+        return False, "Clipboard image copy is only supported on Windows."
+
+    # 1. Fast native CF_DIB path via Pillow + ctypes
+    try:
+        import ctypes
+        import io
+        from PIL import Image
+
+        img = Image.open(image_path).convert("RGB")
+        buf = io.BytesIO()
+        img.save(buf, format="BMP")
+        dib_data = buf.getvalue()[14:]  # strip 14-byte BITMAPFILEHEADER
+
+        CF_DIB = 8
+        GMEM_MOVEABLE = 0x0002
+        user32 = ctypes.windll.user32
+        kernel32 = ctypes.windll.kernel32
+        kernel32.GlobalAlloc.argtypes = [ctypes.c_uint, ctypes.c_size_t]
+        kernel32.GlobalAlloc.restype = ctypes.c_void_p
+        kernel32.GlobalLock.argtypes = [ctypes.c_void_p]
+        kernel32.GlobalLock.restype = ctypes.c_void_p
+        kernel32.GlobalUnlock.argtypes = [ctypes.c_void_p]
+        user32.SetClipboardData.argtypes = [ctypes.c_uint, ctypes.c_void_p]
+        user32.SetClipboardData.restype = ctypes.c_void_p
+
+        if not user32.OpenClipboard(None):
+            raise RuntimeError("OpenClipboard returned False")
+        try:
+            user32.EmptyClipboard()
+            h_mem = kernel32.GlobalAlloc(GMEM_MOVEABLE, len(dib_data))
+            if not h_mem:
+                raise RuntimeError("GlobalAlloc failed")
+            ptr = kernel32.GlobalLock(h_mem)
+            if not ptr:
+                raise RuntimeError("GlobalLock failed")
+            try:
+                ctypes.memmove(ptr, dib_data, len(dib_data))
+            finally:
+                kernel32.GlobalUnlock(h_mem)
+            if not user32.SetClipboardData(CF_DIB, h_mem):
+                raise RuntimeError("SetClipboardData(CF_DIB) failed")
+        finally:
+            user32.CloseClipboard()
+        return True, "Copied via Win32 CF_DIB."
+    except Exception as dib_exc:
+        print(f"[WhatsApp] CF_DIB clipboard copy failed ({dib_exc}); trying PowerShell -STA...")
+
+    # 2. Explicit -STA PowerShell fallback (required for WinForms Clipboard::SetImage)
     safe_path = str(image_path).replace("'", "''")
     ps_cmd = (
         "Add-Type -AssemblyName System.Windows.Forms; "
@@ -316,14 +369,17 @@ def _copy_image_to_clipboard(image_path: Path) -> bool:
     )
     try:
         res = subprocess.run(
-            ["powershell", "-NoProfile", "-Command", ps_cmd],
+            ["powershell", "-STA", "-NoProfile", "-Command", ps_cmd],
             capture_output=True,
             text=True,
-            timeout=10,
+            timeout=12,
         )
-        return res.returncode == 0
-    except Exception:
-        return False
+        if res.returncode == 0:
+            return True, "Copied via PowerShell -STA."
+        err = (res.stderr or res.stdout or f"exit code {res.returncode}").strip()
+        return False, f"PowerShell -STA clipboard copy failed: {err[:180]}"
+    except Exception as exc:
+        return False, f"Clipboard copy failed: {exc}"
 
 
 def open_whatsapp_chat(receiver: str, player=None) -> str:
@@ -439,21 +495,38 @@ def share_whatsapp_photo(
     if not _PYAUTOGUI:
         return "PyAutoGUI is not installed — cannot attach the photo on WhatsApp."
 
-    if not _copy_image_to_clipboard(chosen):
-        return f"Could not copy '{chosen.name}' to the clipboard."
+    copied, copy_detail = _copy_image_to_clipboard(chosen)
+    if not copied:
+        msg = f"Failed at clipboard step for '{chosen.name}': {copy_detail}"
+        print(f"[WhatsApp] {msg}")
+        if player:
+            player.write_log(f"ERR: [WhatsApp] {msg}")
+        return msg
 
     if target:
         open_res = open_whatsapp_chat(target, player=player)
         if not open_res.startswith("Opened WhatsApp chat"):
-            return open_res
+            return f"Clipboard ready ({copy_detail}), but failed to open chat '{target}': {open_res}"
     elif not _focus_or_open_whatsapp(player=player):
-        return "Could not open WhatsApp."
+        return f"Clipboard ready ({copy_detail}), but could not focus or open WhatsApp Desktop."
 
-    time.sleep(0.35)
-    pyautogui.hotkey("ctrl", "v")
-    time.sleep(0.9)
-    pyautogui.press("enter")
-    msg = f"Shared photo '{chosen.name}'" + (f" with {target}" if target else "") + " on WhatsApp."
+    try:
+        # Ensure WhatsApp Desktop settles in foreground before pasting
+        time.sleep(0.45)
+        pyautogui.hotkey("ctrl", "v")
+        time.sleep(1.1)  # wait for WhatsApp image preview modal to render
+        pyautogui.press("enter")
+    except Exception as exc:
+        msg = f"Copied '{chosen.name}' ({copy_detail}), but paste/send failed: {exc}"
+        if player:
+            player.write_log(f"ERR: [WhatsApp] {msg}")
+        return msg
+
+    msg = (
+        f"Shared photo '{chosen.name}'"
+        + (f" with {target}" if target else "")
+        + f" on WhatsApp ({copy_detail})."
+    )
     if player:
         player.write_log(f"SYS: [WhatsApp] {msg}")
     return msg
