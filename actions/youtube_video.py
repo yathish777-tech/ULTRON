@@ -196,14 +196,59 @@ def _get_process_name_by_pid(pid: int) -> str:
     return ""
 
 
-def _find_existing_youtube_window() -> dict[str, object] | None:
+def _get_active_smtc_title() -> str:
+    """Return normalized active SMTC media title (empty if unavailable or too short)."""
+    try:
+        from actions.computer_settings import get_now_playing
+
+        info = get_now_playing()
+        title = str(info.get("title") or "").strip().lower()
+        return title if len(title) >= 4 else ""
+    except Exception:
+        return ""
+
+
+def _has_browser_tab_strip(hwnd: int) -> bool:
     """
-    Find an already-open standalone YouTube app window (Edge/Chrome `--app=` or PWA).
-    Avoids matching regular multi-tabbed browser windows so closing/reusing never
-    disrupts the user's normal browser tabs.
+    Detect whether a Chromium/Edge window has a regular multi-tab browser strip.
+    Edge/Chrome PWA (`--app=` / `--app-id=`) windows omit the tab strip.
+    """
+    try:
+        import uiautomation as auto  # type: ignore
+    except Exception:
+        return False
+    try:
+        win = auto.ControlFromHandle(hwnd)
+        if win is None or not isinstance(getattr(win, "ControlTypeName", None), str):
+            return False
+        for ctrl, _depth in auto.WalkControl(win, includeTop=False, maxDepth=6):
+            ctype = getattr(ctrl, "ControlTypeName", "")
+            cname = (getattr(ctrl, "Name", "") or "").lower()
+            if ctype == "TabControl":
+                return True
+            if ctype == "ButtonControl" and cname in ("new tab", "search tabs"):
+                return True
+    except Exception:
+        pass
+    return False
+
+
+def _find_existing_youtube_windows(smtc_title: str | None = None) -> list[dict[str, object]]:
+    """
+    Find ALL already-open standalone YouTube app windows (Edge/Chrome PWA `--app-id`
+    or `--app=`, `msedge_proxy.exe`, `chrome_proxy.exe`, or `youtube.exe`).
+
+    Matches windows containing 'YouTube' (even when Edge appends ' - Microsoft Edge')
+    as long as they do NOT expose a regular browser tab strip, OR windows whose title
+    matches the currently playing SMTC title. Regular tabbed browser windows (and
+    unrelated apps like Gemini) are left untouched.
     """
     if not is_windows():
-        return None
+        return []
+    active_title = _get_active_smtc_title() if smtc_title is None else (smtc_title or "").strip().lower()
+    if len(active_title) < 4:
+        active_title = ""
+
     try:
         import ctypes
         from ctypes import wintypes
@@ -231,23 +276,48 @@ def _find_existing_youtube_window() -> dict[str, object] | None:
             user32.GetWindowTextW(hwnd, buf, length + 1)
             title = (buf.value or "").strip()
             norm_title = title.replace("\u200b", "").lower()
-            if "youtube" not in norm_title:
-                return True
-            # Skip regular tabbed browser windows ("... - Microsoft Edge" / "... - Google Chrome")
-            if "microsoft edge" in norm_title or "google chrome" in norm_title:
-                return True
+
             pid = wintypes.DWORD(0)
             user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
             proc = _get_process_name_by_pid(int(pid.value))
-            if proc in ("msedge.exe", "chrome.exe", "msedge_proxy.exe", "chrome_proxy.exe", "youtube.exe") or "youtube" in proc:
-                candidates.append({"hwnd": int(hwnd), "title": title, "proc": proc, "is_standalone": True})
+            is_yt_host = (
+                proc in ("msedge.exe", "chrome.exe", "msedge_proxy.exe", "chrome_proxy.exe", "youtube.exe")
+                or "youtube" in proc
+            )
+            if not is_yt_host:
+                return True
+
+            has_yt = "youtube" in norm_title
+            matches_smtc = bool(active_title and active_title in norm_title)
+            if not has_yt and not matches_smtc:
+                return True
+
+            # Edge/Chrome PWA windows often include ' - Microsoft Edge' / ' - Google Chrome'
+            # in their title, so distinguish them by checking for a regular browser tab strip.
+            has_browser_suffix = ("microsoft edge" in norm_title or "google chrome" in norm_title)
+            if has_browser_suffix and _has_browser_tab_strip(int(hwnd)):
+                return True
+
+            candidates.append({
+                "hwnd": int(hwnd),
+                "title": title,
+                "proc": proc,
+                "is_standalone": True,
+                "matched_by": "smtc" if (matches_smtc and not has_yt) else "title",
+            })
             return True
 
         user32.EnumWindows(WNDENUMPROC(_enum_cb), 0)
-        return candidates[0] if candidates else None
+        return candidates
     except Exception as exc:
         print(f"[YouTube] Window enum error: {exc}")
-        return None
+        return []
+
+
+def _find_existing_youtube_window() -> dict[str, object] | None:
+    """Backward-compatible single-window helper."""
+    matches = _find_existing_youtube_windows()
+    return matches[0] if matches else None
 
 
 def _focus_hwnd_reliable(hwnd: int) -> None:
@@ -353,29 +423,50 @@ def _close_window_cleanly(hwnd: int, wait_s: float = 1.2) -> bool:
         return False
 
 
-def _open_in_youtube_app(url: str) -> tuple[bool, str]:
+def _log_yt(player, msg: str) -> None:
+    print(msg)
+    if player is not None and hasattr(player, "write_log"):
+        try:
+            player.write_log(f"SYS: {msg}")
+        except Exception:
+            pass
+
+
+def _open_in_youtube_app(url: str, player=None) -> tuple[bool, str]:
     """
     Open the song URL silently in the installed YouTube desktop app (PWA standalone
     window) while ensuring only ONE YouTube app window stays open:
-    1. If a standalone YouTube window is already open, try navigating in-place via
-       UIA address bar; if chromeless (`--app=`), send WM_CLOSE to stop the old
-       song cleanly before launching the new `--app=<url>` window.
-    2. Never press the Windows key or flash the Start Menu.
-    3. Fall back to default browser only if no installed YouTube app is found.
+    1. Detect ALL matching standalone YouTube app windows (including Edge PWA
+       windows whose title appends 'Microsoft Edge' or matches the active SMTC title).
+    2. Try navigating the first match in-place via UIA address bar; otherwise send
+       WM_CLOSE to ALL matched YouTube windows and wait for them to close before
+       launching the new `--app=<url>` window.
+    3. Never press the Windows key or flash the Start Menu.
+    4. Fall back to default browser only if no installed YouTube app is found.
     """
     if not is_windows():
         _open_url(url)
         return True, "default browser"
 
     replaced_existing = False
-    existing = _find_existing_youtube_window()
-    if existing and existing.get("hwnd"):
-        hwnd = int(existing["hwnd"])
-        if _try_navigate_youtube_in_place(hwnd, url):
+    existing_list = _find_existing_youtube_windows()
+    if existing_list:
+        for w in existing_list:
+            _log_yt(player, f"[YOUTUBE] Found existing window hwnd={w['hwnd']} title='{w['title']}'")
+        primary = existing_list[0]
+        primary_hwnd = int(primary["hwnd"])
+        if _try_navigate_youtube_in_place(primary_hwnd, url):
+            # Close any extra duplicate YouTube windows if more than one was open
+            for extra in existing_list[1:]:
+                _close_window_cleanly(int(extra["hwnd"]))
             return True, "existing YouTube app window (in-place)"
-        _close_window_cleanly(hwnd)
+        for w in existing_list:
+            hwnd = int(w["hwnd"])
+            _close_window_cleanly(hwnd)
+            _log_yt(player, f"[YOUTUBE] Closed previous YouTube window hwnd={hwnd} title='{w['title']}'")
         replaced_existing = True
-        print(f"[YouTube] Closed previous YouTube window hwnd={hwnd} ('{existing.get('title')}')")
+    else:
+        _log_yt(player, "[YOUTUBE] No existing YouTube window found")
 
     yt_app = detect_installed_youtube_app()
     if yt_app.get("found"):
@@ -626,7 +717,7 @@ def _handle_play(parameters: dict, player) -> str:
 
     if video_url:
         print(f"[YouTube] Opening: {video_url}")
-        used_app, via = _open_in_youtube_app(video_url)
+        used_app, via = _open_in_youtube_app(video_url, player=player)
         record_task("youtube_play", "Complete", detail=f"{query[:50]} via {via}")
         if player:
             player.write_log(f"[YouTube] Playing '{query}' via {via}")
@@ -638,7 +729,7 @@ def _handle_play(parameters: dict, player) -> str:
         f"?search_query={quote_plus(query)}"
         f"&sp={_YT_VIDEO_FILTER}"
     )
-    _used_app, via = _open_in_youtube_app(fallback_url)
+    _used_app, via = _open_in_youtube_app(fallback_url, player=player)
     record_task("youtube_play", "Not Complete", detail=f"search fallback: {query[:50]}")
     return f"Opened YouTube search for: {query} via {via} (manual selection required)"
 
