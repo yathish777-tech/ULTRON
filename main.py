@@ -2527,7 +2527,7 @@ class VISIONLive:
             client = _genai.Client(api_key=_get_api_key())
             resp   = await asyncio.to_thread(
                 client.models.generate_content,
-                model="gemini-flash-latest",
+                model="gemini-3.5-flash-lite",
                 contents=prompt,
             )
             summary = (resp.text or "").strip()

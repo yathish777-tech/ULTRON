@@ -453,6 +453,126 @@ def _scroll_to_query(
     time.sleep(0.2)
 
 
+def _get_screen_resolution() -> tuple[int, int]:
+    if sys.platform != "win32":
+        return (0, 0)
+    try:
+        import ctypes
+
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        user32.GetSystemMetrics.argtypes = [ctypes.c_int]
+        user32.GetSystemMetrics.restype = ctypes.c_int
+        return (int(user32.GetSystemMetrics(0)), int(user32.GetSystemMetrics(1)))
+    except Exception:
+        return (0, 0)
+
+
+def _get_cursor_pos() -> tuple[int, int]:
+    if sys.platform != "win32":
+        return (0, 0)
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        user32.GetCursorPos.argtypes = [ctypes.POINTER(wintypes.POINT)]
+        user32.GetCursorPos.restype = wintypes.BOOL
+        pt = wintypes.POINT()
+        if user32.GetCursorPos(ctypes.byref(pt)):
+            return (int(pt.x), int(pt.y))
+    except Exception:
+        pass
+    return (0, 0)
+
+
+def _win32_hover_and_click(sx: int, sy: int, hover_s: float = 0.15) -> tuple[int, int]:
+    """
+    Move pointer via Win32 SetCursorPos (same DPI space as GetWindowRect and
+    GetSystemMetrics), hover briefly so React/Electron copy icons activate,
+    and send a left click via mouse_event. Returns `cursor_pos_after_move`.
+    """
+    x, y = int(sx), int(sy)
+    if sys.platform != "win32":
+        import pyautogui
+
+        pyautogui.moveTo(x, y)
+        time.sleep(max(0.0, hover_s))
+        pyautogui.click(x, y)
+        return (x, y)
+
+    import ctypes
+
+    MOUSEEVENTF_LEFTDOWN = 0x0002
+    MOUSEEVENTF_LEFTUP = 0x0004
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    user32.SetCursorPos.argtypes = [ctypes.c_int, ctypes.c_int]
+    user32.SetCursorPos.restype = ctypes.c_bool
+    user32.mouse_event.argtypes = [
+        ctypes.c_uint32,
+        ctypes.c_uint32,
+        ctypes.c_uint32,
+        ctypes.c_uint32,
+        ctypes.c_size_t,
+    ]
+    user32.SetCursorPos(x, y)
+    time.sleep(max(0.0, hover_s))
+    actual = _get_cursor_pos()
+    res = _get_screen_resolution()
+    print(f"[DEV_RELAY] Win32 move target=({x}, {y}) cursor_pos_after_move={actual} screen_res={res}")
+    user32.mouse_event(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0)
+    time.sleep(0.03)
+    user32.mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, 0)
+    return actual
+
+
+def _norm_to_screen(rect: tuple[int, int, int, int], nx: int, ny: int) -> tuple[int, int]:
+    """Map normalized (0..1000) coordinates onto a Win32 window rect."""
+    sx = int(round(rect[0] + (rect[2] - rect[0]) * (nx / 1000.0)))
+    sy = int(round(rect[1] + (rect[3] - rect[1]) * (ny / 1000.0)))
+    return (sx, sy)
+
+
+def _refine_copy_icon_in_crop(
+    image_bytes: bytes,
+    nx: int,
+    ny: int,
+    coords_fn: Callable[[bytes, str], Optional[tuple[int, int]]],
+) -> Optional[tuple[int, int]]:
+    """
+    Crop a local region around the initial (nx, ny) estimate and ask Gemini Vision
+    for the exact center of the Copy icon inside that crop, returning refined
+    full-window normalized (0..1000) coordinates.
+    """
+    try:
+        import io
+        from PIL import Image
+
+        img = Image.open(io.BytesIO(image_bytes))
+        iw, ih = img.size
+        cx = int(iw * (nx / 1000.0))
+        cy = int(ih * (ny / 1000.0))
+        half_w = max(80, int(iw * 0.14))
+        half_h = max(60, int(ih * 0.14))
+        left = max(0, cx - half_w)
+        top = max(0, cy - half_h)
+        right = min(iw, cx + half_w)
+        bottom = min(ih, cy + half_h)
+        crop = img.crop((left, top, right, bottom))
+        buf = io.BytesIO()
+        crop.save(buf, format="PNG")
+        sub = coords_fn(
+            buf.getvalue(),
+            "Locate the EXACT center pixel of the Copy icon button (two overlapping squares) in this zoomed crop.",
+        )
+        if sub is None:
+            return None
+        fx = left + (right - left) * (sub[0] / 1000.0)
+        fy = top + (bottom - top) * (sub[1] / 1000.0)
+        return (int(round((fx / float(iw)) * 1000.0)), int(round((fy / float(ih)) * 1000.0)))
+    except Exception:
+        return None
+
+
 def _try_vision_copy_from_ai_window(
     hwnd: int,
     source_name: str,
@@ -461,32 +581,55 @@ def _try_vision_copy_from_ai_window(
     _rect_fn: Optional[Callable[[int], Optional[tuple[int, int, int, int]]]] = None,
     _capture_fn: Optional[Callable[[Optional[tuple[int, int, int, int]]], tuple[bytes, str]]] = None,
     _coords_fn: Optional[Callable[[bytes, str], Optional[tuple[int, int]]]] = None,
+    _click_fn: Optional[Callable[[int, int, float], tuple[int, int]]] = None,
 ) -> tuple[Optional[str], bool]:
     """
-    Tier 2: Focus window strictly BEFORE capture, re-read win_rect after ~0.3s,
-    screenshot AI window, locate the Copy icon via Gemini Vision (0..1000), click
-    it and poll clipboard up to 1.2s (character-exact). Only if click doesn't
-    update clipboard, fall back once to direct text extraction (`via_ocr=True`).
+    Tier 2: Focus window strictly BEFORE capture, re-read win_rect BOTH before
+    and after capture (handles DPI-awareness flip e.g. 125% logical -> physical),
+    locate Copy icon via Gemini Vision (0..1000), hover 0.15s + Win32 click, and
+    poll clipboard up to 1.2s. Retries once (plus cropped refinement) if unchanged.
     """
     do_focus = _focus_fn or focus_existing_app_window
     get_rect = _rect_fn or _get_window_rect
     do_cap = _capture_fn or _capture_region_png
     get_coords = _coords_fn or _ask_gemini_vision_coords
+    do_click = _click_fn or _win32_hover_and_click
 
-    # Focus strictly BEFORE reading window rect and capturing screenshot
     do_focus(source_name)
     time.sleep(0.3)
-    rect = get_rect(hwnd)
-    if not rect:
+    rect_before = get_rect(hwnd)
+    if not rect_before:
         print(f"[DEV_RELAY] Tier 2 aborted: empty win_rect for hwnd={hwnd}")
         return None, False
     try:
-        img_bytes, _scope = do_cap(rect)
+        img_bytes, _scope = do_cap(rect_before)
     except Exception as exc:
         print(f"[DEV_RELAY] Tier 2 capture failed: {exc}")
         return None, False
 
-    print(f"[DEV_RELAY] Tier 2 captured win_rect={rect} bytes={len(img_bytes)}")
+    # Re-read rect immediately AFTER capture: ImageGrab/mss may change process
+    # DPI awareness mid-run (e.g. (-7,-7,1543,871) -> (-9,-9,1929,1089)).
+    # Pick the rect whose coordinate space matches GetSystemMetrics(0, 1) so
+    # Win32 SetCursorPos(sx, sy) never overshoots or gets clamped off-screen.
+    rect_after = get_rect(hwnd) or rect_before
+    s_res = _get_screen_resolution()
+    rect = rect_after
+    if rect_after != rect_before:
+        w_b = rect_before[2] - rect_before[0]
+        w_a = rect_after[2] - rect_after[0]
+        if s_res[0] > 0 and abs(w_b - s_res[0]) < abs(w_a - s_res[0]):
+            rect = rect_before
+            print(
+                f"[DEV_RELAY] DPI/rect shift detected: {rect_before} -> {rect_after}; "
+                f"keeping logical rect matching screen_res={s_res}"
+            )
+        else:
+            print(
+                f"[DEV_RELAY] DPI/rect shift detected: {rect_before} -> {rect_after}; "
+                f"using post-capture rect matching screen_res={s_res}"
+            )
+
+    print(f"[DEV_RELAY] Tier 2 captured win_rect={rect} screen_res={s_res} bytes={len(img_bytes)}")
     want = "terminal command block" if kind == "command" else ("prompt/markdown block" if kind == "prompt" else "bottom-most code/prompt block")
     coords = get_coords(
         img_bytes,
@@ -494,18 +637,34 @@ def _try_vision_copy_from_ai_window(
     )
     if coords is not None:
         nx, ny = coords
-        sx = int(rect[0] + (rect[2] - rect[0]) * (nx / 1000.0))
-        sy = int(rect[1] + (rect[3] - rect[1]) * (ny / 1000.0))
+        sx, sy = _norm_to_screen(rect, nx, ny)
         print(f"[DEV_RELAY] Tier 2 copy-icon click win_rect={rect} norm=({nx}, {ny}) -> ({sx}, {sy})")
         prev_clip = _read_clipboard_text_safe() or ""
         try:
-            import pyautogui
-
-            pyautogui.click(sx, sy)
+            do_click(sx, sy, 0.15)
             updated = _poll_clipboard_change(prev_clip, timeout_s=_CLIPBOARD_POLL_TIMEOUT_S)
-            print(f"[DEV_RELAY] Tier 2 clipboard_changed={bool(updated)}")
+            print(f"[DEV_RELAY] Tier 2 attempt=1 clipboard_changed={bool(updated)}")
             if updated:
                 return updated, False
+
+            # Retry 1: wait briefly and click once more (handles hover-activated React copy buttons)
+            time.sleep(0.15)
+            do_click(sx, sy, 0.15)
+            updated = _poll_clipboard_change(prev_clip, timeout_s=_CLIPBOARD_POLL_TIMEOUT_S)
+            print(f"[DEV_RELAY] Tier 2 attempt=2 clipboard_changed={bool(updated)}")
+            if updated:
+                return updated, False
+
+            # Retry 2: verify exact icon center on a cropped top-right region
+            refined = _refine_copy_icon_in_crop(img_bytes, nx, ny, get_coords)
+            if refined is not None:
+                rx, ry = _norm_to_screen(rect, refined[0], refined[1])
+                print(f"[DEV_RELAY] Tier 2 refined crop click norm={refined} -> ({rx}, {ry})")
+                do_click(rx, ry, 0.15)
+                updated = _poll_clipboard_change(prev_clip, timeout_s=_CLIPBOARD_POLL_TIMEOUT_S)
+                print(f"[DEV_RELAY] Tier 2 attempt=3(crop) clipboard_changed={bool(updated)}")
+                if updated:
+                    return updated, False
         except Exception as exc:
             print(f"[DEV_RELAY] Tier 2 click error: {exc}")
         if prev_clip:
@@ -569,12 +728,9 @@ def _focus_antigravity_input(vscode_hwnd: int, player: Any = None) -> bool:
             "Locate the center of the Antigravity chat input box labeled 'Ask anything, @ to mention, / for actions' inside this VS Code window.",
         )
         if coords is not None:
-            import pyautogui
-
-            sx = int(rect[0] + (rect[2] - rect[0]) * (coords[0] / 1000.0))
-            sy = int(rect[1] + (rect[3] - rect[1]) * (coords[1] / 1000.0))
+            sx, sy = _norm_to_screen(rect, coords[0], coords[1])
             _log(player, f"[DEV_RELAY] Vision Antigravity input click win_rect={rect} -> ({sx}, {sy})")
-            pyautogui.click(sx, sy)
+            _win32_hover_and_click(sx, sy, hover_s=0.12)
             time.sleep(0.2)
             return True
     except Exception as exc:
