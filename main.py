@@ -65,6 +65,8 @@ from actions.reminder          import reminder
 from actions.computer_settings import computer_settings
 from actions.screen_processor  import _capture_camera, _capture_screen
 from actions.screenshot        import screenshot_action
+from actions.vscode_launcher   import open_folder_in_vscode
+from actions.clipboard_transform import transform_clipboard
 from actions.youtube_video     import youtube_video
 from actions.desktop           import desktop_control
 from actions.browser_control   import browser_control
@@ -100,6 +102,9 @@ from core.plugin_loader        import discover_plugins
 from core.hotkeys              import GlobalPTTHotkey
 from core.wake_word            import LocalWakeEngine, WakeWordController
 from core.water_reminder       import DEFAULT_WATER_INTERVAL_S, WaterReminderScheduler
+from core.reminder_scheduler   import ReminderScheduler
+from core.ambient_audio        import AmbientAudioPlayer
+from memory.work_modes         import list_modes, run_mode
 from core.autostart            import SingleInstanceLock, focus_existing_window
 
 def get_base_dir():
@@ -370,6 +375,87 @@ TOOL_DECLARATIONS = [
         }
     },
     {
+        "name": "open_vscode_folder",
+        "description": (
+            "Open a local folder in VS Code purely by spoken name (English or Tamil, zero typing). "
+            "Examples: 'Open the 3MAN folder from Desktop in VS Code', 'Desktop la irukka 3MAN folder VS Code la open pannu', "
+            "'D drive la irukka VISION folder open pannu', '3MAN folder-a VS Code la open pannu'."
+        ),
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "folder_name": {"type": "STRING", "description": "Spoken folder name, e.g. '3MAN' or 'VISION'"},
+                "root_hint":   {"type": "STRING", "description": "Optional root hint: desktop | documents | downloads | d drive | c drive"}
+            },
+            "required": ["folder_name"]
+        }
+    },
+    {
+        "name": "run_work_mode",
+        "description": (
+            "Run or list custom Work Modes and built-in routines (e.g. 'Coding Mode', 'Night Mode', 'Wrap Up', 'Thrisus Mode'). "
+            "Supports English & Tamil: 'turn on Thrisus Mode', 'Thrisus mode on pannu', 'start Coding Mode', 'list work modes'."
+        ),
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "action": {"type": "STRING", "description": "run | list | open_ui (default: run)"},
+                "name":   {"type": "STRING", "description": "Mode name, e.g. 'Thrisus Mode', 'Coding Mode', 'Night Mode', 'Wrap Up'"}
+            },
+            "required": []
+        }
+    },
+    {
+        "name": "reminder_tool",
+        "description": (
+            "Add, list, or delete persistent reminders stored across restarts. "
+            "Examples: 'remind me in 20 minutes to push code', '6 PM ku Munish call remind pannu', 'list reminders'."
+        ),
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "action":        {"type": "STRING", "description": "add | list | delete"},
+                "text":          {"type": "STRING", "description": "Reminder message text"},
+                "delay_seconds": {"type": "NUMBER", "description": "Seconds from now for relative reminders"},
+                "due_iso":       {"type": "STRING", "description": "ISO datetime string (YYYY-MM-DDTHH:MM:SS) for absolute reminders"},
+                "reminder_id":   {"type": "STRING", "description": "Reminder ID when deleting"}
+            },
+            "required": ["action"]
+        }
+    },
+    {
+        "name": "clipboard_transform",
+        "description": (
+            "Translate or rewrite the current clipboard text (or optional #index from clipboard history) "
+            "and write the result back to the Windows clipboard. Supports English & Tamil: "
+            "'translate what I just copied to Tamil', 'copy pannatha Tamil-la translate pannu', "
+            "'translate clipboard to English', 'rewrite my clipboard politely for WhatsApp'."
+        ),
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "mode":  {"type": "STRING", "description": "to_tamil | to_english | rewrite_polite | rewrite_short"},
+                "index": {"type": "INTEGER", "description": "Optional 1-based clipboard history index"}
+            },
+            "required": ["mode"]
+        }
+    },
+    {
+        "name": "ambient_sound",
+        "description": (
+            "Play, stop, or adjust volume of procedural ambient focus sounds ('rain', 'brown_noise', 'lofi_hum', 'off'). "
+            "Auto-ducks while VISION speaks. Examples: 'play soft rain', 'stop background sound', 'ambient volume 40'."
+        ),
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "sound":  {"type": "STRING", "description": "rain | brown_noise | lofi_hum | off"},
+                "volume": {"type": "NUMBER", "description": "Optional volume from 0.0 to 1.0"}
+            },
+            "required": []
+        }
+    },
+    {
         "name": "reminder",
         "description": "Sets a timed reminder using Task Scheduler.",
         "parameters": {
@@ -436,14 +522,15 @@ TOOL_DECLARATIONS = [
             "media playback control (media_play_pause / pause_media / resume_media / pause_video / pause_song, "
             "media_next / next_song, media_prev / previous_song), "
             "system_audio_brightness_status, window management, keyboard shortcuts, typing text, "
-            "closing apps, fullscreen, dark mode, WiFi, restart, shutdown, scrolling, tabs, zoom, "
-            "lock screen, refresh/reload page. Supports English ('pause the video', 'resume', 'next song') "
-            "and Tamil ('பாட்டை நிறுத்து', 'வீடியோவை pause பண்ணு', 'resume பண்ணு') voice commands."
+            "closing apps, fullscreen, dark mode, WiFi status/toggle (wifi_status, wifi_on, wifi_off, toggle_wifi), "
+            "Bluetooth status/toggle (bluetooth_status, bluetooth_on, bluetooth_off), restart, shutdown, scrolling, tabs, zoom, "
+            "lock screen, refresh/reload page. Supports English ('pause the video', 'resume', 'next song', 'check my Wi-Fi name', 'turn off Bluetooth') "
+            "and Tamil ('பாட்டை நிறுத்து', 'வீடியோவை pause பண்ணு', 'resume பண்ணு', 'Bluetooth on pannu') voice commands."
         ),
         "parameters": {
             "type": "OBJECT",
             "properties": {
-                "action":      {"type": "STRING", "description": "Action name, e.g. media_play_pause | pause_media | resume_media | media_next | media_prev | set_volume | adjust_volume | mute | unmute | set_brightness | adjust_brightness | system_audio_brightness_status | screenshot | dark_mode | toggle_wifi"},
+                "action":      {"type": "STRING", "description": "Action name, e.g. wifi_status | wifi_on | wifi_off | bluetooth_status | bluetooth_on | bluetooth_off | media_play_pause | pause_media | resume_media | media_next | media_prev | set_volume | adjust_volume | mute | unmute | set_brightness | adjust_brightness | system_audio_brightness_status | screenshot | dark_mode | toggle_wifi"},
                 "description": {"type": "STRING", "description": "Natural language description in English or Tamil"},
                 "value":       {"type": "STRING", "description": "Optional value: volume/brightness level 0-100, signed delta like +15/-10, text to type, etc."}
             },
@@ -842,6 +929,28 @@ class VISIONLive:
             logger=lambda m: (print(m), self.ui.write_log(f"SYS: {m}")),
         )
         self._water_reminder.start()
+        def _on_custom_remind(item: dict) -> None:
+            rtxt = f"Reminder: {item.get('text', '')}"
+            self.ui.write_log(f"VISION: {rtxt}")
+            if hasattr(self.ui, "show_island_toast"):
+                self.ui.show_island_toast(rtxt[:56])
+            if not self.ui.muted and not self._ptt_active:
+                say_fn = getattr(self.ui, "request_say", None)
+                if callable(say_fn):
+                    try:
+                        say_fn(rtxt)
+                    except Exception:
+                        pass
+        self._reminder_scheduler = ReminderScheduler(
+            on_remind=_on_custom_remind,
+            logger=lambda m: (print(m), self.ui.write_log(f"SYS: {m}")),
+        )
+        self._reminder_scheduler.start()
+        self._ambient = AmbientAudioPlayer(
+            logger=lambda m: (print(m), self.ui.write_log(f"SYS: {m}")),
+        )
+        if hasattr(self.ui, "set_ambient_player"):
+            self.ui.set_ambient_player(self._ambient)
         self._clipboard_watcher = ClipboardWatcher(interval_s=1.5)
         self._clipboard_watcher.start()
         self._turn_done_event: asyncio.Event | None = None
@@ -929,6 +1038,8 @@ class VISIONLive:
             self._is_speaking = value
         if hasattr(self, "_wake"):
             self._wake.set_speaking(value)
+        if hasattr(self, "_ambient"):
+            self._ambient.set_ducked(value)
         if value:
             self.ui.set_state("SPEAKING")
         elif not self.ui.muted:
@@ -1411,6 +1522,83 @@ class VISIONLive:
                     result = f"Cleared {removed} unpinned clipboard item(s)."
                 else:
                     result = f"Unknown clipboard_history action: '{act}'."
+
+            elif name == "open_vscode_folder":
+                fld = str(args.get("folder_name", "") or "").strip()
+                rh = args.get("root_hint")
+                result = await loop.run_in_executor(
+                    None,
+                    lambda: open_folder_in_vscode(fld, root_hint=rh, player=self.ui),
+                )
+
+            elif name == "run_work_mode":
+                act = str(args.get("action", "run") or "run").strip().lower()
+                mname = str(args.get("name", "") or "").strip()
+                if act == "list":
+                    modes = list_modes()
+                    result = "Work modes: " + ", ".join(m["name"] for m in modes) if modes else "No work modes configured."
+                elif act == "open_ui":
+                    if hasattr(self.ui, "open_work_modes"):
+                        self.ui.open_work_modes()
+                    result = "Opened Work Modes panel."
+                elif mname:
+                    result = await loop.run_in_executor(
+                        None,
+                        lambda: run_mode(mname, ui=self.ui, ambient_player=getattr(self, "_ambient", None)),
+                    )
+                else:
+                    result = "Please specify which work mode to run."
+
+            elif name == "reminder_tool":
+                act = str(args.get("action", "list") or "list").strip().lower()
+                if act == "add":
+                    rtxt = str(args.get("text", "") or "").strip()
+                    dsec = args.get("delay_seconds")
+                    diso = args.get("due_iso")
+                    try:
+                        entry = self._reminder_scheduler.add_reminder(
+                            rtxt,
+                            delay_seconds=float(dsec) if dsec is not None else None,
+                            due_iso=str(diso) if diso else None,
+                        )
+                        result = f"Reminder set for {entry['due_iso']}: {entry['text']} (id={entry['id']})."
+                    except Exception as exc:
+                        result = f"Could not set reminder: {exc}"
+                elif act == "delete":
+                    rid = str(args.get("reminder_id", "") or "").strip()
+                    ok = self._reminder_scheduler.delete_reminder(rid)
+                    result = f"Deleted reminder {rid}." if ok else f"Reminder '{rid}' not found."
+                else:
+                    items = self._reminder_scheduler.list_reminders()
+                    if not items:
+                        result = "No pending reminders."
+                    else:
+                        result = "Pending reminders: " + "; ".join(
+                            f"{it['text']} at {it['due_iso']} (id={it['id']})" for it in items[:8]
+                        )
+
+            elif name == "clipboard_transform":
+                mode = str(args.get("mode", "") or "").strip()
+                idx_raw = args.get("index")
+                idx_val = int(idx_raw) if idx_raw is not None and str(idx_raw).isdigit() else None
+                result = await loop.run_in_executor(
+                    None,
+                    lambda: transform_clipboard(mode, index=idx_val, player=self.ui),
+                )
+
+            elif name == "ambient_sound":
+                snd = args.get("sound")
+                vol = args.get("volume")
+                parts = []
+                if vol is not None:
+                    v = float(vol)
+                    if v > 1.0:
+                        v = v / 100.0
+                    self._ambient.set_volume(v)
+                    parts.append(f"volume={int(round(self._ambient.volume * 100))}%")
+                if snd is not None and str(snd).strip():
+                    parts.append(self._ambient.play(str(snd)))
+                result = " ".join(parts) if parts else f"Ambient sound is '{self._ambient.current_sound}'."
 
             elif name == "shutdown_VISION":
                 self.ui.write_log("SYS: Shutdown requested.")
@@ -2246,6 +2434,8 @@ def main(argv: list[str] | None = None):
             finally:
                 VISION._global_ptt.stop()
                 VISION._water_reminder.stop()
+                VISION._reminder_scheduler.stop()
+                VISION._ambient.stop()
                 VISION._clipboard_watcher.stop()
                 try:
                     import plugins.whatsapp_monitor as _wm

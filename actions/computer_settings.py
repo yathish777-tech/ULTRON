@@ -1146,6 +1146,271 @@ def dark_mode():
             print(f"[Settings] dark_mode Linux failed: {e}")
 
 
+def _record_radio_task(task: str, ok: bool, detail: str) -> None:
+    try:
+        from memory.task_history import record_task
+
+        record_task(task, "Complete" if ok else "Not Complete", detail=detail[:100])
+    except Exception:
+        pass
+
+
+def _winsdk_radio_control(kind_name: str, turn_on: Optional[bool] = None) -> tuple[bool, str]:
+    """Query or toggle Wi-Fi / Bluetooth via WinRT Windows.Devices.Radios.Radio."""
+    if _OS != "Windows":
+        return False, "WinRT radios are only available on Windows."
+    try:
+        import asyncio
+        from winsdk.windows.devices.radios import (  # type: ignore
+            Radio,
+            RadioAccessStatus,
+            RadioKind,
+            RadioState,
+        )
+    except Exception as exc:
+        return False, f"winsdk radio API unavailable ({exc})"
+
+    target_kind = RadioKind.WIFI if kind_name == "wifi" else RadioKind.BLUETOOTH
+
+    async def _run() -> tuple[bool, str]:
+        if turn_on is not None:
+            access = await Radio.request_access_async()
+            if access != RadioAccessStatus.ALLOWED:
+                return False, f"Windows denied {kind_name} radio access ({access})."
+        radios = await Radio.get_radios_async()
+        matched = [r for r in radios if r.kind == target_kind]
+        if not matched:
+            return False, f"No {kind_name} radio adapter found."
+        if turn_on is None:
+            states = [str(r.state).split(".")[-1].upper() for r in matched]
+            is_on = any(r.state == RadioState.ON for r in matched)
+            return True, f"{kind_name.capitalize()} is {'ON' if is_on else 'OFF'} ({', '.join(states)})."
+        desired = RadioState.ON if turn_on else RadioState.OFF
+        results = []
+        for r in matched:
+            res = await r.set_state_async(desired)
+            results.append(res)
+        if any(res == RadioAccessStatus.ALLOWED for res in results):
+            return True, f"{kind_name.capitalize()} turned {'ON' if turn_on else 'OFF'}."
+        return False, f"Windows denied toggling {kind_name} ({results[0]})."
+
+    try:
+        loop = asyncio.new_event_loop()
+        try:
+            return loop.run_until_complete(_run())
+        finally:
+            loop.close()
+    except Exception as exc:
+        return False, f"WinRT {kind_name} error: {exc}"
+
+
+def wifi_status() -> str:
+    """Return current Wi-Fi state, connected SSID, and signal strength."""
+    if _OS == "Windows":
+        try:
+            proc = subprocess.run(
+                ["netsh", "wlan", "show", "interfaces"],
+                capture_output=True,
+                text=True,
+                timeout=8,
+                **_WIN_HIDE,
+            )
+            out = (proc.stdout or "").strip()
+            state = ""
+            ssid = ""
+            signal = ""
+            for line in out.splitlines():
+                if ":" not in line:
+                    continue
+                k, v = line.split(":", 1)
+                kl = k.strip().lower()
+                val = v.strip()
+                if kl == "state" and not state:
+                    state = val
+                elif kl == "ssid" and not ssid:
+                    ssid = val
+                elif kl == "signal" and not signal:
+                    signal = val
+            if ssid:
+                msg = f"Wi-Fi is connected to '{ssid}'" + (f" ({signal} signal)." if signal else ".")
+                _record_radio_task("wifi_status", True, msg)
+                return msg
+            if state:
+                msg = f"Wi-Fi state: {state}."
+                _record_radio_task("wifi_status", True, msg)
+                return msg
+        except Exception as exc:
+            _record_radio_task("wifi_status", False, str(exc))
+            return f"Could not check Wi-Fi status: {exc}"
+        ok, detail = _winsdk_radio_control("wifi", None)
+        _record_radio_task("wifi_status", ok, detail)
+        return detail
+    if _OS == "Darwin":
+        iface = _get_macos_wifi_interface()
+        r = subprocess.run(["networksetup", "-getairportpower", iface], capture_output=True, text=True)
+        return r.stdout.strip() or "Unknown Wi-Fi status."
+    r = subprocess.run(["nmcli", "radio", "wifi"], capture_output=True, text=True)
+    return f"Wi-Fi radio: {r.stdout.strip() or 'unknown'}."
+
+
+def wifi_on() -> str:
+    if _OS == "Windows":
+        ok, detail = _winsdk_radio_control("wifi", True)
+        if ok:
+            _record_radio_task("wifi_on", True, detail)
+            return detail
+        try:
+            proc = subprocess.run(
+                ["netsh", "interface", "set", "interface", "name=Wi-Fi", "admin=enable"],
+                capture_output=True,
+                text=True,
+                timeout=8,
+                **_WIN_HIDE,
+            )
+            if proc.returncode == 0:
+                msg = "Wi-Fi turned ON."
+                _record_radio_task("wifi_on", True, msg)
+                return msg
+            err = (proc.stderr or proc.stdout or detail).strip()
+            msg = f"Could not turn on Wi-Fi (may need administrator permission): {err}"
+            _record_radio_task("wifi_on", False, msg)
+            return msg
+        except Exception as exc:
+            msg = f"Could not turn on Wi-Fi: {exc}"
+            _record_radio_task("wifi_on", False, msg)
+            return msg
+    toggle_wifi()
+    return "Toggled Wi-Fi."
+
+
+def wifi_off() -> str:
+    if _OS == "Windows":
+        ok, detail = _winsdk_radio_control("wifi", False)
+        if ok:
+            _record_radio_task("wifi_off", True, detail)
+            return detail
+        try:
+            proc = subprocess.run(
+                ["netsh", "interface", "set", "interface", "name=Wi-Fi", "admin=disable"],
+                capture_output=True,
+                text=True,
+                timeout=8,
+                **_WIN_HIDE,
+            )
+            if proc.returncode == 0:
+                msg = "Wi-Fi turned OFF."
+                _record_radio_task("wifi_off", True, msg)
+                return msg
+            err = (proc.stderr or proc.stdout or detail).strip()
+            msg = f"Could not turn off Wi-Fi (may need administrator permission): {err}"
+            _record_radio_task("wifi_off", False, msg)
+            return msg
+        except Exception as exc:
+            msg = f"Could not turn off Wi-Fi: {exc}"
+            _record_radio_task("wifi_off", False, msg)
+            return msg
+    toggle_wifi()
+    return "Toggled Wi-Fi."
+
+
+def bluetooth_status() -> str:
+    if _OS == "Windows":
+        ok, detail = _winsdk_radio_control("bluetooth", None)
+        if ok:
+            _record_radio_task("bluetooth_status", True, detail)
+            return detail
+        try:
+            proc = subprocess.run(
+                [
+                    "powershell",
+                    "-NoProfile",
+                    "-Command",
+                    "Get-PnpDevice -Class Bluetooth | Select-Object -First 3 -ExpandProperty Status",
+                ],
+                capture_output=True,
+                text=True,
+                timeout=8,
+                **_WIN_HIDE,
+            )
+            out = (proc.stdout or "").strip().replace("\n", ", ")
+            msg = f"Bluetooth adapter status: {out}" if out else f"Bluetooth status unavailable ({detail})."
+            _record_radio_task("bluetooth_status", bool(out), msg)
+            return msg
+        except Exception as exc:
+            msg = f"Could not check Bluetooth status: {exc}"
+            _record_radio_task("bluetooth_status", False, msg)
+            return msg
+    return "Bluetooth status check is only supported on Windows."
+
+
+def bluetooth_on() -> str:
+    if _OS == "Windows":
+        ok, detail = _winsdk_radio_control("bluetooth", True)
+        if ok:
+            _record_radio_task("bluetooth_on", True, detail)
+            return detail
+        try:
+            proc = subprocess.run(
+                [
+                    "powershell",
+                    "-NoProfile",
+                    "-Command",
+                    "Get-PnpDevice -Class Bluetooth -FriendlyName '*Radio*' | Enable-PnpDevice -Confirm:$false",
+                ],
+                capture_output=True,
+                text=True,
+                timeout=10,
+                **_WIN_HIDE,
+            )
+            if proc.returncode == 0:
+                msg = "Bluetooth turned ON."
+                _record_radio_task("bluetooth_on", True, msg)
+                return msg
+            err = (proc.stderr or proc.stdout or detail).strip()
+            msg = f"Could not turn on Bluetooth (Windows denied radio/admin access): {err}"
+            _record_radio_task("bluetooth_on", False, msg)
+            return msg
+        except Exception as exc:
+            msg = f"Could not turn on Bluetooth: {exc}"
+            _record_radio_task("bluetooth_on", False, msg)
+            return msg
+    return "Bluetooth toggle is only supported on Windows."
+
+
+def bluetooth_off() -> str:
+    if _OS == "Windows":
+        ok, detail = _winsdk_radio_control("bluetooth", False)
+        if ok:
+            _record_radio_task("bluetooth_off", True, detail)
+            return detail
+        try:
+            proc = subprocess.run(
+                [
+                    "powershell",
+                    "-NoProfile",
+                    "-Command",
+                    "Get-PnpDevice -Class Bluetooth -FriendlyName '*Radio*' | Disable-PnpDevice -Confirm:$false",
+                ],
+                capture_output=True,
+                text=True,
+                timeout=10,
+                **_WIN_HIDE,
+            )
+            if proc.returncode == 0:
+                msg = "Bluetooth turned OFF."
+                _record_radio_task("bluetooth_off", True, msg)
+                return msg
+            err = (proc.stderr or proc.stdout or detail).strip()
+            msg = f"Could not turn off Bluetooth (Windows denied radio/admin access): {err}"
+            _record_radio_task("bluetooth_off", False, msg)
+            return msg
+        except Exception as exc:
+            msg = f"Could not turn off Bluetooth: {exc}"
+            _record_radio_task("bluetooth_off", False, msg)
+            return msg
+    return "Bluetooth toggle is only supported on Windows."
+
+
 def toggle_wifi():
     if _OS == "Darwin":
         iface = _get_macos_wifi_interface()
@@ -1269,6 +1534,12 @@ ACTION_MAP: dict[str, Any] = {
     "open_run":                     open_run,
     "dark_mode":                    dark_mode,
     "toggle_wifi":                  toggle_wifi,
+    "wifi_status":                  wifi_status,
+    "wifi_on":                      wifi_on,
+    "wifi_off":                     wifi_off,
+    "bluetooth_status":             bluetooth_status,
+    "bluetooth_on":                 bluetooth_on,
+    "bluetooth_off":                bluetooth_off,
     "restart":                      restart_computer,
     "shutdown":                     shutdown_computer,
 }

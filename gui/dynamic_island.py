@@ -160,6 +160,8 @@ class DynamicIslandWidget(QWidget):
     mute_toggled = pyqtSignal()
     screenshot_requested = pyqtSignal()
     restore_requested = pyqtSignal()
+    work_modes_requested = pyqtSignal()
+    ambient_sound_requested = pyqtSignal(str)
     position_changed = pyqtSignal(int, int)
     mode_changed = pyqtSignal(str)
 
@@ -300,6 +302,26 @@ class DynamicIslandWidget(QWidget):
         self._play_btn = _mbtn("▶", "Play / Pause", "play_pause")
         self._next_btn = _mbtn("⏭", "Next track", "next")
 
+        self._ambient_idx = 0
+        self._ambient_choices = ("off", "rain", "brown_noise", "lofi_hum")
+        self._ambient_btn = QPushButton("🔇")
+        self._ambient_btn.setFixedSize(26, 20)
+        self._ambient_btn.setFont(ui_font(8, bold=True))
+        self._ambient_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self._ambient_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._ambient_btn.setToolTip("Cycle ambient sound: Off / Rain / Brown Noise / Lo-Fi Hum")
+        self._ambient_btn.clicked.connect(self._cycle_ambient_sound)
+        media_lay.addWidget(self._ambient_btn)
+
+        self._modes_btn = QPushButton("MODES")
+        self._modes_btn.setFixedHeight(20)
+        self._modes_btn.setFont(mono_font(7, bold=True))
+        self._modes_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self._modes_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._modes_btn.setToolTip("Open Work Modes & Routines")
+        self._modes_btn.clicked.connect(self.work_modes_requested.emit)
+        detail_lay.addWidget(self._modes_btn)
+
         outer.addWidget(self._media_row)
 
         self._media_tmr = QTimer(self)
@@ -385,8 +407,9 @@ class DynamicIslandWidget(QWidget):
         self._status_lbl.setStyleSheet(f"color: {self._theme['TEXT_MED']}; background: transparent;")
         self._track_lbl.setStyleSheet(f"color: {self._theme['PRI']}; background: transparent;")
         m_css = build_button_stylesheet(self._theme, "utility", radius=6, padding="0")
-        for b in (self._prev_btn, self._play_btn, self._next_btn):
+        for b in (self._prev_btn, self._play_btn, self._next_btn, self._ambient_btn):
             b.setStyleSheet(m_css)
+        self._modes_btn.setStyleSheet(build_button_stylesheet(self._theme, "ghost", radius=8, padding="0 6px"))
         self._refresh_visuals()
         self.update()
 
@@ -564,6 +587,19 @@ class DynamicIslandWidget(QWidget):
             self._track_lbl.setText("No media playing")
             self._track_lbl.setToolTip("")
         self._play_btn.setText("⏸" if playing else "▶")
+
+    def _cycle_ambient_sound(self) -> None:
+        self._ambient_idx = (self._ambient_idx + 1) % len(self._ambient_choices)
+        choice = self._ambient_choices[self._ambient_idx]
+        self.set_ambient_sound_label(choice)
+        self.ambient_sound_requested.emit(choice)
+
+    def set_ambient_sound_label(self, sound: str) -> None:
+        norm = (sound or "off").strip().lower()
+        glyphs = {"off": "🔇", "rain": "🌧", "brown_noise": "🌊", "lofi_hum": "🎧"}
+        self._ambient_btn.setText(glyphs.get(norm, "🔊"))
+        if norm in self._ambient_choices:
+            self._ambient_idx = self._ambient_choices.index(norm)
 
     def _dispatch_media(self, command: str) -> None:
         import threading
