@@ -15,7 +15,7 @@
     "dynamic_island_enabled": false,
     "dynamic_island_mode": "medium",
     "dynamic_island_pos": null,
-    "water_reminder_enabled": false,
+    "water_reminder_enabled": true,
     "allowed_languages": [
         "en",
         "ta"

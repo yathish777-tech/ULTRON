@@ -238,10 +238,12 @@ def _deliver_report(player, sender: str, message: str, auto_reply: bool = False)
     toast_text = f"New WhatsApp message from {sender}"
     log_text = f"{toast_text}: {short_preview}" if short_preview else toast_text
 
+    print(f"[WA_MONITOR] Reported new message from {sender}")
     print(f"[WhatsApp Monitor] {log_text}")
     if player is not None and hasattr(player, "write_log"):
         try:
             player.write_log(f"VISION: {log_text}")
+            player.write_log(f"SYS: [WA_MONITOR] Reported new message from {sender}")
         except Exception:
             pass
     if player is not None and hasattr(player, "show_island_toast"):
@@ -251,7 +253,7 @@ def _deliver_report(player, sender: str, message: str, auto_reply: bool = False)
             pass
 
     if not _is_muted(player):
-        spoken = f"New WhatsApp message from {sender}."
+        spoken = f"New message from {sender} on WhatsApp, Yathish."
         if _is_ptt_active(player):
             with _state_lock:
                 _pending_announcements.append((sender, spoken))
@@ -311,11 +313,11 @@ def _whatsapp_monitor_loop(
             _active_mode = "unavailable"
             print(f"[WhatsApp Monitor] Unavailable — toast: {toast_detail}; UIA: {_UIA_AVAILABLE}.")
 
-        print(f"[WhatsApp Monitor] Active mode={_active_mode} interval={interval_s:.1f}s auto_reply={auto_reply}")
+        print(f"[WA_MONITOR] Always-on monitoring started (mode={_active_mode}, interval={interval_s:.1f}s)")
         if player is not None and hasattr(player, "write_log"):
             try:
                 player.write_log(
-                    f"SYS: [WhatsApp Monitor] Live ({_active_mode}, every {interval_s:.1f}s)."
+                    f"SYS: [WA_MONITOR] Always-on monitoring started (mode={_active_mode}, interval={interval_s:.1f}s)"
                 )
             except Exception:
                 pass

@@ -218,8 +218,8 @@ def save_dynamic_island_mode(mode: str) -> None:
 
 
 def get_water_reminder_enabled() -> bool:
-    """Return persisted hourly water reminder toggle (default: False)."""
-    return bool(load_api_keys().get("water_reminder_enabled", False))
+    """Return persisted 30-minute water reminder toggle (default: True)."""
+    return bool(load_api_keys().get("water_reminder_enabled", True))
 
 
 def save_water_reminder_enabled(enabled: bool) -> None:

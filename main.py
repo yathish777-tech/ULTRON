@@ -92,7 +92,7 @@ from memory.task_history       import record_task
 from core.plugin_loader        import discover_plugins
 from core.hotkeys              import GlobalPTTHotkey
 from core.wake_word            import LocalWakeEngine, WakeWordController
-from core.water_reminder       import WaterReminderScheduler
+from core.water_reminder       import DEFAULT_WATER_INTERVAL_S, WaterReminderScheduler
 from core.autostart            import SingleInstanceLock, focus_existing_window
 
 def get_base_dir():
@@ -321,7 +321,7 @@ TOOL_DECLARATIONS = [
     {
         "name": "water_reminder",
         "description": (
-            "Turn on, turn off, or check the hourly water reminder (default 3600s / 1 hour). "
+            "Turn on, turn off, or check the 30-minute water reminder (default 1800s / 30 min). "
             "Use for 'turn on water reminder', 'turn off water reminder', or 'தண்ணீர் நினைவூட்டல்'."
         ),
         "parameters": {
@@ -801,8 +801,15 @@ class VISIONLive:
             self.ui.write_log(f"VISION: {msg}")
             if hasattr(self.ui, "show_island_toast"):
                 self.ui.show_island_toast(msg)
+            if not self.ui.muted and not self._ptt_active:
+                say_fn = getattr(self.ui, "request_say", None)
+                if callable(say_fn):
+                    try:
+                        say_fn(msg)
+                    except Exception:
+                        pass
         self._water_reminder = WaterReminderScheduler(
-            interval_s=3600.0,
+            interval_s=DEFAULT_WATER_INTERVAL_S,
             enabled=get_water_reminder_enabled(),
             on_remind=_on_water_remind,
             logger=lambda m: (print(m), self.ui.write_log(f"SYS: {m}")),
@@ -825,6 +832,17 @@ class VISIONLive:
         )
         self.ui.get_plugins = self._plugin_registry.list_for_ui
         self.ui.request_say = self.plugin_say   # plugins: mid-task speech channel
+        # Always-on proactive WhatsApp real-time monitor (notify-only, no user query needed)
+        try:
+            import plugins.whatsapp_monitor as _wa_mon
+
+            _wa_mon.start_monitoring(
+                player=self.ui,
+                interval_s=_wa_mon.DEFAULT_INTERVAL_SECONDS,
+                auto_reply=False,
+            )
+        except Exception as _wa_exc:
+            print(f"[WA_MONITOR] Failed to auto-start: {_wa_exc}")
 
     def plugin_say(self, instruction: str) -> None:
         """
@@ -1305,14 +1323,14 @@ class VISIONLive:
                 if st in ("on", "enable", "enabled", "start"):
                     self._water_reminder.set_enabled(True)
                     save_water_reminder_enabled(True)
-                    result = "Hourly water reminder turned on (every 1 hour)."
+                    result = "Water reminder turned on (every 30 minutes)."
                 elif st in ("off", "disable", "disabled", "stop"):
                     self._water_reminder.set_enabled(False)
                     save_water_reminder_enabled(False)
-                    result = "Hourly water reminder turned off."
+                    result = "Water reminder turned off."
                 else:
                     snap = self._water_reminder.snapshot()
-                    result = f"Water reminder is {'ON' if snap['enabled'] else 'OFF'} (interval {int(snap['interval_s'])}s)."
+                    result = f"Water reminder is {'ON' if snap['enabled'] else 'OFF'} (interval {int(snap['interval_s'])}s / {int(snap['interval_s'] // 60)} min)."
 
             elif name == "set_island_size":
                 mode = str(args.get("mode", "medium")).strip().lower()

@@ -1,16 +1,16 @@
 """
-Low-overhead hourly water reminder scheduler for VISION.
+Low-overhead 30-minute water reminder scheduler for VISION.
 
 Zero third-party dependencies — uses a daemon thread and threading.Event.wait()
 so shutdown is instantaneous and non-blocking.
-Default interval: 3600 seconds (1 hour).
+Default interval: 1800 seconds (30 minutes).
 """
 from __future__ import annotations
 
 import threading
 from typing import Any, Callable, Optional
 
-DEFAULT_WATER_INTERVAL_S = 3600.0
+DEFAULT_WATER_INTERVAL_S = 1800.0
 
 
 class WaterReminderScheduler:
@@ -19,12 +19,12 @@ class WaterReminderScheduler:
     def __init__(
         self,
         interval_s: float = DEFAULT_WATER_INTERVAL_S,
-        enabled: bool = False,
+        enabled: bool = True,
         on_remind: Optional[Callable[[str], None]] = None,
         logger: Optional[Callable[[str], None]] = None,
     ) -> None:
         self._lock = threading.Lock()
-        self._interval_s = max(10.0, float(interval_s))
+        self._interval_s = max(0.05, float(interval_s))
         self._enabled = bool(enabled)
         self._on_remind = on_remind
         self._logger = logger
@@ -63,8 +63,8 @@ class WaterReminderScheduler:
     def _emit_reminder(self) -> None:
         with self._lock:
             self._reminder_count += 1
-        msg = "Hydration check: Please take a sip of water."
-        self._log(f"[WATER] {msg}")
+        msg = "Time to drink some water, Yathish!"
+        self._log("[WATER] Triggered water reminder")
         if self._on_remind:
             try:
                 self._on_remind(msg)
@@ -96,7 +96,8 @@ class WaterReminderScheduler:
                 daemon=True,
             )
             self._thread.start()
-        self._log(f"[WATER] Reminder enabled (every {int(self._interval_s)}s).")
+        mins = max(1, int(round(self._interval_s / 60.0)))
+        self._log(f"[WATER] Scheduler started (enabled=True, interval={int(self._interval_s)}s / {mins} min)")
         return True
 
     def stop(self) -> None:
