@@ -789,6 +789,52 @@ def media_prev() -> str:
     return _dispatch_media("prev", VK_MEDIA_PREV_TRACK, "Returned to previous track.")
 
 
+def get_now_playing() -> dict[str, object]:
+    """
+    Read the active Windows media session title, artist, and playing state via WinRT SMTC.
+    Returns `{"title": str, "artist": str, "playing": bool, "available": bool}`.
+    """
+    empty: dict[str, object] = {"title": "", "artist": "", "playing": False, "available": False}
+    try:
+        import asyncio
+        from winsdk.windows.media.control import (  # type: ignore
+            GlobalSystemMediaTransportControlsSessionManager as MediaManager,
+            GlobalSystemMediaTransportControlsSessionPlaybackStatus as PlaybackStatus,
+        )
+    except Exception:
+        return empty
+
+    async def _query() -> dict[str, object]:
+        mgr = await MediaManager.request_async()
+        session = mgr.get_current_session()
+        if session is None:
+            return empty
+        title = ""
+        artist = ""
+        try:
+            props = await session.try_get_media_properties_async()
+            title = (getattr(props, "title", "") or "").strip()
+            artist = (getattr(props, "artist", "") or "").strip()
+        except Exception:
+            pass
+        playing = False
+        try:
+            info = session.get_playback_info()
+            playing = info.playback_status == PlaybackStatus.PLAYING
+        except Exception:
+            pass
+        return {"title": title, "artist": artist, "playing": playing, "available": True}
+
+    try:
+        loop = asyncio.new_event_loop()
+        try:
+            return loop.run_until_complete(_query())
+        finally:
+            loop.close()
+    except Exception:
+        return empty
+
+
 def pause_video() -> str:
     return media_play_pause()
 

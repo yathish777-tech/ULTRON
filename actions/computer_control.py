@@ -228,7 +228,17 @@ def _clipboard_get() -> str:
     return "(copied â€” pyperclip unavailable for read)"
 
 
-def _clipboard_paste(text: str = "", target: str = "") -> str:
+def _clipboard_paste(text: str = "", target: str = "", index: int | None = None) -> str:
+    if index is not None and not text:
+        try:
+            from memory.clipboard_history import get_clipboard_item
+
+            item = get_clipboard_item(index)
+            if item is None:
+                return f"Clipboard item #{index} not found."
+            text = str(item.get("text", ""))
+        except Exception as exc:
+            return f"Could not read clipboard history: {exc}"
     if target and "gemini" in target.lower():
         try:
             from actions.ai_chat_opener import paste_into_gemini
@@ -472,7 +482,9 @@ def computer_control(
 
         if action == "paste":
             target = (params.get("title") or params.get("target") or params.get("app_name") or "").strip()
-            return _clipboard_paste(params.get("text", ""), target=target)
+            idx_val = params.get("index")
+            idx = int(idx_val) if idx_val is not None and str(idx_val).isdigit() else None
+            return _clipboard_paste(params.get("text", ""), target=target, index=idx)
 
         if action == "screenshot":
             return _screenshot(params.get("path"))

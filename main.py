@@ -89,6 +89,13 @@ from memory.config_manager     import (
     save_water_reminder_enabled,
 )
 from memory.task_history       import record_task
+from memory.clipboard_history  import (
+    ClipboardWatcher,
+    clear_clipboard_history,
+    get_clipboard_item,
+    list_clipboard_items,
+    pin_clipboard_item,
+)
 from core.plugin_loader        import discover_plugins
 from core.hotkeys              import GlobalPTTHotkey
 from core.wake_word            import LocalWakeEngine, WakeWordController
@@ -343,6 +350,23 @@ TOOL_DECLARATIONS = [
                 "mode": {"type": "STRING", "description": "small | medium | large"}
             },
             "required": ["mode"]
+        }
+    },
+    {
+        "name": "clipboard_history",
+        "description": (
+            "Manage the persistent 15-item smart clipboard history. Use for English or Tamil requests like "
+            "'show clipboard history', 'paste clipboard #2', 'paste clipboard #2 in Gemini', 'pin clipboard #1', "
+            "'clear clipboard history', or 'க்ளிப்போர்டு ஹிஸ்டரி காட்டு'."
+        ),
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "action": {"type": "STRING", "description": "list | paste | pin | unpin | clear"},
+                "index":  {"type": "INTEGER", "description": "1-based index (#1 = most recent, #2 = second most recent)"},
+                "target": {"type": "STRING", "description": "Optional app target for paste (e.g. 'gemini')"}
+            },
+            "required": ["action"]
         }
     },
     {
@@ -818,6 +842,8 @@ class VISIONLive:
             logger=lambda m: (print(m), self.ui.write_log(f"SYS: {m}")),
         )
         self._water_reminder.start()
+        self._clipboard_watcher = ClipboardWatcher(interval_s=1.5)
+        self._clipboard_watcher.start()
         self._turn_done_event: asyncio.Event | None = None
         self._dashboard     = None
         self._briefing_sent    = False          # morning briefing fires once per process
@@ -1342,6 +1368,49 @@ class VISIONLive:
                     result = f"Dynamic Island set to {resolved} mode."
                 else:
                     result = "Dynamic Island controls are unavailable."
+
+            elif name == "clipboard_history":
+                act = str(args.get("action", "list")).strip().lower()
+                idx_raw = args.get("index")
+                idx = int(idx_raw) if idx_raw is not None and str(idx_raw).lstrip("-").isdigit() else 1
+                target = str(args.get("target", "") or "").strip()
+                if act in ("list", "show"):
+                    items = list_clipboard_items(15)
+                    if not items:
+                        result = "Clipboard history is empty."
+                    else:
+                        lines = [
+                            f"#{i + 1}{' [PIN]' if it.get('pinned') else ''}: {str(it.get('text', ''))[:60]}"
+                            for i, it in enumerate(items)
+                        ]
+                        result = "Clipboard history:\n" + "\n".join(lines)
+                        self.ui.show_content("CLIPBOARD HISTORY", "\n".join(lines))
+                elif act == "paste":
+                    item = get_clipboard_item(idx)
+                    if item is None:
+                        result = f"Clipboard item #{idx} not found."
+                    else:
+                        txt = str(item.get("text", ""))
+                        if "gemini" in target.lower():
+                            from actions.ai_chat_opener import paste_into_gemini
+
+                            result = await loop.run_in_executor(None, lambda: paste_into_gemini(text=txt, player=self.ui))
+                        else:
+                            result = await loop.run_in_executor(
+                                None,
+                                lambda: computer_control(parameters={"action": "paste", "text": txt, "target": target}, player=self.ui),
+                            )
+                elif act == "pin":
+                    ok = pin_clipboard_item(idx, pinned=True)
+                    result = f"Pinned clipboard item #{idx}." if ok else f"Clipboard item #{idx} not found."
+                elif act == "unpin":
+                    ok = pin_clipboard_item(idx, pinned=False)
+                    result = f"Unpinned clipboard item #{idx}." if ok else f"Clipboard item #{idx} not found."
+                elif act == "clear":
+                    removed = clear_clipboard_history(keep_pinned=True)
+                    result = f"Cleared {removed} unpinned clipboard item(s)."
+                else:
+                    result = f"Unknown clipboard_history action: '{act}'."
 
             elif name == "shutdown_VISION":
                 self.ui.write_log("SYS: Shutdown requested.")
@@ -2177,6 +2246,7 @@ def main(argv: list[str] | None = None):
             finally:
                 VISION._global_ptt.stop()
                 VISION._water_reminder.stop()
+                VISION._clipboard_watcher.stop()
                 try:
                     import plugins.whatsapp_monitor as _wm
 
