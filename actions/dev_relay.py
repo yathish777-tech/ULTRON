@@ -66,6 +66,8 @@ _AI_SOURCES: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
     "chatgpt": (("chatgpt",), ("chatgpt.exe",)),
 }
 _CAPTION_NOISE = {"minimize", "maximize", "restore", "close"}
+VISION_MODEL = "gemini-3.5-flash-lite"
+_CLIPBOARD_POLL_TIMEOUT_S = 1.2
 
 
 def _toast(player: Any, text: str) -> None:
@@ -329,7 +331,9 @@ def _try_uia_copy_from_ai_window(hwnd: int, kind: str = "auto") -> Optional[str]
             copy_btns.append((int(r.top), nm, ctrl))
 
         if not copy_btns:
+            print(f"[DEV_RELAY] Tier 1 UIA copy candidates=0 (hwnd={hwnd})")
             return None
+        print(f"[DEV_RELAY] Tier 1 UIA copy candidates={len(copy_btns)} (hwnd={hwnd})")
         copy_btns.sort(key=lambda x: x[0], reverse=True)
         candidates = copy_btns[:3]
         if kind == "command":
@@ -346,7 +350,8 @@ def _try_uia_copy_from_ai_window(hwnd: int, kind: str = "auto") -> Optional[str]
                     btn.GetInvokePattern().Invoke()
                 except Exception:
                     continue
-            updated = _poll_clipboard_change(prev_clip, timeout_s=0.8)
+            updated = _poll_clipboard_change(prev_clip, timeout_s=_CLIPBOARD_POLL_TIMEOUT_S)
+            print(f"[DEV_RELAY] Tier 1 click '{_nm[:32]}' clipboard_changed={bool(updated)}")
             if updated:
                 if kind in ("prompt", "command"):
                     if classify_snippet_kind(updated) == kind or len(candidates) == 1:
@@ -364,6 +369,7 @@ def _ask_gemini_vision_coords(image_bytes: bytes, instruction: str) -> Optional[
     """Ask Gemini Vision for normalized (x, y) coordinates in 0..1000 range."""
     api_key = get_gemini_key()
     if not api_key:
+        print("[DEV_RELAY] Tier 2 skipped: missing Gemini API key")
         return None
     try:
         from google import genai
@@ -375,18 +381,21 @@ def _ask_gemini_vision_coords(image_bytes: bytes, instruction: str) -> Optional[
             "Return ONLY a JSON object with normalized coordinates in the 0..1000 range: "
             '{"x": <int>, "y": <int>}. If not visible, return {"x": -1, "y": -1}.'
         )
+        print(f"[DEV_RELAY] Tier 2 model={VISION_MODEL} bytes={len(image_bytes)}")
         resp = client.models.generate_content(
-            model="gemini-2.5-flash",
+            model=VISION_MODEL,
             contents=[types.Part.from_bytes(data=image_bytes, mime_type="image/png"), prompt],
         )
-        raw = re.sub(r"```(?:json)?", "", getattr(resp, "text", "") or "").strip().rstrip("`").strip()
+        raw_text = (getattr(resp, "text", "") or "").strip()
+        print(f"[DEV_RELAY] Tier 2 raw_response={raw_text[:200]!r}")
+        raw = re.sub(r"```(?:json)?", "", raw_text).strip().rstrip("`").strip()
         data = json.loads(raw)
         x = int(data.get("x", -1))
         y = int(data.get("y", -1))
         if 0 <= x <= 1000 and 0 <= y <= 1000:
             return (x, y)
     except Exception as exc:
-        print(f"[DEV_RELAY] Vision coord lookup failed: {exc}")
+        print(f"[DEV_RELAY] Tier 2 Vision coord lookup failed: {exc}")
     return None
 
 
@@ -404,32 +413,82 @@ def _extract_visible_code_via_vision(image_bytes: bytes, kind: str) -> str:
             f"Extract the exact verbatim text inside the bottom-most visible {want} on this screen. "
             "Return ONLY the raw text inside the block, with no commentary."
         )
+        print(f"[DEV_RELAY] Tier 2 fallback extract model={VISION_MODEL} bytes={len(image_bytes)}")
         resp = client.models.generate_content(
-            model="gemini-2.5-flash",
+            model=VISION_MODEL,
             contents=[types.Part.from_bytes(data=image_bytes, mime_type="image/png"), prompt],
         )
         return (getattr(resp, "text", "") or "").strip()
     except Exception as exc:
-        print(f"[DEV_RELAY] Vision text extract failed: {exc}")
+        print(f"[DEV_RELAY] Tier 2 Vision text extract failed: {exc}")
         return ""
 
 
-def _try_vision_copy_from_ai_window(hwnd: int, source_name: str, kind: str = "auto") -> tuple[Optional[str], bool]:
+def _scroll_to_query(
+    query: str,
+    prev_clip: str,
+    hotkey_fn: Callable[..., Any],
+    clipboard_write_fn: Callable[[str], bool],
+    press_fn: Callable[[str], None],
+) -> None:
     """
-    Tier 2: Screenshot AI window, locate the Copy icon via Gemini Vision (0..1000),
-    click it and poll clipboard (character-exact). Only if click doesn't update
-    clipboard, fall back once to direct text extraction (`via_ocr=True`).
+    Scroll the focused AI window to a heading/phrase via Ctrl+F -> paste -> Escape,
+    then restore the prior clipboard cleanly before Tier 1 / Tier 2 copy detection.
     """
-    rect = _get_window_rect(hwnd)
+    q = (query or "").strip()
+    if not q:
+        return
+    print(f"[DEV_RELAY] Scrolling to query={q!r} via Ctrl+F")
+    hotkey_fn("ctrl", "f")
+    time.sleep(0.15)
+    clipboard_write_fn(q)
+    time.sleep(0.08)
+    hotkey_fn("ctrl", "v")
+    time.sleep(0.25)
+    press_fn("escape")
+    if prev_clip:
+        clipboard_write_fn(prev_clip)
+    else:
+        clipboard_write_fn("")
+    time.sleep(0.2)
+
+
+def _try_vision_copy_from_ai_window(
+    hwnd: int,
+    source_name: str,
+    kind: str = "auto",
+    _focus_fn: Optional[Callable[[str], bool]] = None,
+    _rect_fn: Optional[Callable[[int], Optional[tuple[int, int, int, int]]]] = None,
+    _capture_fn: Optional[Callable[[Optional[tuple[int, int, int, int]]], tuple[bytes, str]]] = None,
+    _coords_fn: Optional[Callable[[bytes, str], Optional[tuple[int, int]]]] = None,
+) -> tuple[Optional[str], bool]:
+    """
+    Tier 2: Focus window strictly BEFORE capture, re-read win_rect after ~0.3s,
+    screenshot AI window, locate the Copy icon via Gemini Vision (0..1000), click
+    it and poll clipboard up to 1.2s (character-exact). Only if click doesn't
+    update clipboard, fall back once to direct text extraction (`via_ocr=True`).
+    """
+    do_focus = _focus_fn or focus_existing_app_window
+    get_rect = _rect_fn or _get_window_rect
+    do_cap = _capture_fn or _capture_region_png
+    get_coords = _coords_fn or _ask_gemini_vision_coords
+
+    # Focus strictly BEFORE reading window rect and capturing screenshot
+    do_focus(source_name)
+    time.sleep(0.3)
+    rect = get_rect(hwnd)
     if not rect:
+        print(f"[DEV_RELAY] Tier 2 aborted: empty win_rect for hwnd={hwnd}")
         return None, False
     try:
-        img_bytes, _scope = _capture_region_png(rect)
-    except Exception:
+        img_bytes, _scope = do_cap(rect)
+    except Exception as exc:
+        print(f"[DEV_RELAY] Tier 2 capture failed: {exc}")
         return None, False
 
+    print(f"[DEV_RELAY] Tier 2 captured win_rect={rect} bytes={len(img_bytes)}")
     want = "terminal command block" if kind == "command" else ("prompt/markdown block" if kind == "prompt" else "bottom-most code/prompt block")
-    coords = _ask_gemini_vision_coords(
+    coords = get_coords(
         img_bytes,
         f"Locate the small Copy icon (two overlapping squares) at the top-right corner of the {want} in this {source_name} window.",
     )
@@ -437,19 +496,18 @@ def _try_vision_copy_from_ai_window(hwnd: int, source_name: str, kind: str = "au
         nx, ny = coords
         sx = int(rect[0] + (rect[2] - rect[0]) * (nx / 1000.0))
         sy = int(rect[1] + (rect[3] - rect[1]) * (ny / 1000.0))
-        print(f"[DEV_RELAY] Vision copy-icon click win_rect={rect} -> ({sx}, {sy})")
+        print(f"[DEV_RELAY] Tier 2 copy-icon click win_rect={rect} norm=({nx}, {ny}) -> ({sx}, {sy})")
         prev_clip = _read_clipboard_text_safe() or ""
         try:
             import pyautogui
 
-            focus_existing_app_window(source_name)
-            time.sleep(0.15)
             pyautogui.click(sx, sy)
-            updated = _poll_clipboard_change(prev_clip, timeout_s=0.8)
+            updated = _poll_clipboard_change(prev_clip, timeout_s=_CLIPBOARD_POLL_TIMEOUT_S)
+            print(f"[DEV_RELAY] Tier 2 clipboard_changed={bool(updated)}")
             if updated:
                 return updated, False
-        except Exception:
-            pass
+        except Exception as exc:
+            print(f"[DEV_RELAY] Tier 2 click error: {exc}")
         if prev_clip:
             _write_clipboard_text(prev_clip)
 
@@ -497,11 +555,15 @@ def _focus_antigravity_input(vscode_hwnd: int, player: Any = None) -> bool:
     except Exception:
         pass
 
+    # Ensure VS Code is focused strictly BEFORE reading rect & capturing screenshot
+    focus_existing_app_window("vscode")
+    time.sleep(0.3)
     rect = _get_window_rect(vscode_hwnd)
     if not rect:
         return False
     try:
         img_bytes, _ = _capture_region_png(rect)
+        print(f"[DEV_RELAY] Antigravity Vision capture win_rect={rect} bytes={len(img_bytes)}")
         coords = _ask_gemini_vision_coords(
             img_bytes,
             "Locate the center of the Antigravity chat input box labeled 'Ask anything, @ to mention, / for actions' inside this VS Code window.",
@@ -515,8 +577,8 @@ def _focus_antigravity_input(vscode_hwnd: int, player: Any = None) -> bool:
             pyautogui.click(sx, sy)
             time.sleep(0.2)
             return True
-    except Exception:
-        pass
+    except Exception as exc:
+        print(f"[DEV_RELAY] Antigravity Vision fallback error: {exc}")
     return False
 
 
@@ -537,6 +599,7 @@ def relay_to_vscode(
     source: str = "auto",
     target: str = "antigravity",
     kind: str = "auto",
+    query: str = "",
     clipboard_index: Optional[int] = None,
     auto_submit: bool = False,
     auto_run: bool = False,
@@ -602,7 +665,26 @@ def relay_to_vscode(
         ai_hwnd = int(ai_win["hwnd"])
         prev_clip = _read_clipboard_text_safe() or ""
         focus_existing_app_window(used_source)
-        time.sleep(0.2)
+        time.sleep(0.3)
+        ai_rect = _get_window_rect(ai_hwnd)
+        print(
+            f"[DEV_RELAY] Matched AI window source={used_source} hwnd={ai_hwnd} "
+            f"title={ai_win.get('title', '')!r} win_rect={ai_rect}"
+        )
+
+        if (query or "").strip():
+            try:
+                import pyautogui
+
+                _scroll_to_query(
+                    query,
+                    prev_clip=prev_clip,
+                    hotkey_fn=_hotkey_fn or pyautogui.hotkey,
+                    clipboard_write_fn=_clipboard_write_fn or _write_clipboard_text,
+                    press_fn=pyautogui.press,
+                )
+            except Exception as exc:
+                print(f"[DEV_RELAY] Scroll-to-query skipped: {exc}")
 
         grabbed = _try_uia_copy_from_ai_window(ai_hwnd, kind=kind)
         if grabbed:

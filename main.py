@@ -614,6 +614,7 @@ TOOL_DECLARATIONS = [
                 "source":          {"type": "STRING",  "description": "auto | gemini | claude | chatgpt | clipboard (default: auto)"},
                 "target":          {"type": "STRING",  "description": "antigravity | terminal (default: antigravity)"},
                 "kind":            {"type": "STRING",  "description": "auto | prompt | command (default: auto)"},
+                "query":           {"type": "STRING",  "description": "Optional heading/phrase to scroll into view via Ctrl+F before copying (e.g. 'Silent App Launch')"},
                 "clipboard_index": {"type": "INTEGER", "description": "Optional 1-based clipboard history index"},
                 "auto_submit":     {"type": "BOOLEAN", "description": "True ONLY if user explicitly asks to send/submit the Antigravity prompt (default: false)"},
                 "auto_run":        {"type": "BOOLEAN", "description": "True ONLY if user explicitly asks to execute/run the terminal command (default: false)"}
@@ -2008,6 +2009,7 @@ class VISIONLive:
                 src = str(args.get("source", "auto") or "auto")
                 tgt = str(args.get("target", "antigravity") or "antigravity")
                 knd = str(args.get("kind", "auto") or "auto")
+                qry = str(args.get("query", "") or "")
                 cidx_raw = args.get("clipboard_index")
                 cidx = int(cidx_raw) if cidx_raw is not None and str(cidx_raw).isdigit() else None
                 a_sub = bool(args.get("auto_submit", False))
@@ -2018,6 +2020,7 @@ class VISIONLive:
                         source=src,
                         target=tgt,
                         kind=knd,
+                        query=qry,
                         clipboard_index=cidx,
                         auto_submit=a_sub,
                         auto_run=a_run,
