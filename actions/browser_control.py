@@ -23,8 +23,8 @@ _OS = platform.system()   # "Windows" | "Darwin" | "Linux"
 
 def _normalize_url(url: str) -> str:
     """
-    Bare words like "instagram" → "https://instagram.com"
-    Domains like "instagram.com" → "https://instagram.com"
+    Bare words like "instagram" â†’ "https://instagram.com"
+    Domains like "instagram.com" â†’ "https://instagram.com"
     Full URLs pass through unchanged.
     """
     url = url.strip()
@@ -32,7 +32,7 @@ def _normalize_url(url: str) -> str:
         return "about:blank"
     if "://" in url:
         return url
-    # No dot at all → assume .com  (e.g. "instagram" → "instagram.com")
+    # No dot at all â†’ assume .com  (e.g. "instagram" â†’ "instagram.com")
     if "." not in url:
         url = url + ".com"
     return "https://" + url
@@ -104,12 +104,12 @@ def _real_profile_dir(browser: str) -> str:
 
     for p in candidates:
         if p.exists():
-            print(f"[Browser] ✅ Real profile found for {browser}: {p}")
+            print(f"[Browser] âœ… Real profile found for {browser}: {p}")
             return str(p)
 
-    fallback = home / ".VISION Vision vision_profiles" / browser
+    fallback = home / ".VISION_profiles" / browser
     fallback.mkdir(parents=True, exist_ok=True)
-    print(f"[Browser] ⚠️  Real profile not found for {browser}, using: {fallback}")
+    print(f"[Browser] âš ï¸  Real profile not found for {browser}, using: {fallback}")
     return str(fallback)
 
 def _firefox_profile_dir() -> Optional[str]:
@@ -276,7 +276,7 @@ def _resolve_browser(name: str) -> dict | None:
     if spec.get("special") == "opera_windows":
         exe = _find_opera_windows()
         if not exe:
-            print(f"[Browser] ⚠️  Opera executable not found on Windows.")
+            print(f"[Browser] âš ï¸  Opera executable not found on Windows.")
         return {"engine": engine, "exe": exe, "channel": channel}
 
     for b in bins:
@@ -369,12 +369,12 @@ _WIN_EXE_HINTS: dict[str, str] = {"chrome": "chrome", "edge": "msedge"}
 
 def _open_native(url: str, browser_name: Optional[str]) -> str:
     """
-    Kullanıcının GERÇEK tarayıcısını normal şekilde açar — kendi profili,
-    giriş yapılmış hesapları ve eklentileriyle. Otomasyon bağlanmaz, bu yüzden
-    about:blank sekmesi veya boş profil ASLA görünmez.
-    url boş ise tarayıcı URL'siz başlatılır (kendi açılış sayfası /
-    oturum geri yükleme ile) — tıpkı kullanıcının kendisi açmış gibi.
-    Windows / macOS / Linux üçünde de çalışır.
+    KullanÄ±cÄ±nÄ±n GERÃ‡EK tarayÄ±cÄ±sÄ±nÄ± normal ÅŸekilde aÃ§ar â€” kendi profili,
+    giriÅŸ yapÄ±lmÄ±ÅŸ hesaplarÄ± ve eklentileriyle. Otomasyon baÄŸlanmaz, bu yÃ¼zden
+    about:blank sekmesi veya boÅŸ profil ASLA gÃ¶rÃ¼nmez.
+    url boÅŸ ise tarayÄ±cÄ± URL'siz baÅŸlatÄ±lÄ±r (kendi aÃ§Ä±lÄ±ÅŸ sayfasÄ± /
+    oturum geri yÃ¼kleme ile) â€” tÄ±pkÄ± kullanÄ±cÄ±nÄ±n kendisi aÃ§mÄ±ÅŸ gibi.
+    Windows / macOS / Linux Ã¼Ã§Ã¼nde de Ã§alÄ±ÅŸÄ±r.
     """
     url = _normalize_url(url) if url and url.strip() else ""
     if url == "about:blank":
@@ -384,10 +384,10 @@ def _open_native(url: str, browser_name: Optional[str]) -> str:
     if browser_name:
         name = _ALIASES.get(browser_name.lower().strip(), browser_name.lower().strip())
     elif not url:
-        # URL yok → sadece pencere açılacak; varsayılan tarayıcının exe'si gerekir
+        # URL yok â†’ sadece pencere aÃ§Ä±lacak; varsayÄ±lan tarayÄ±cÄ±nÄ±n exe'si gerekir
         name = _detect_default_browser()
 
-    # Specific browser → launch its own executable, exactly like the user would.
+    # Specific browser â†’ launch its own executable, exactly like the user would.
     if name:
         if _OS == "Darwin":
             app = _MAC_APP_NAMES.get(name)
@@ -415,15 +415,15 @@ def _open_native(url: str, browser_name: Optional[str]) -> str:
                 return f"Opened in {name}: {url}" if url else f"Opened {name}."
             except Exception as e:
                 print(f"[Browser] Native launch failed for {name}: {e}")
-        print(f"[Browser] '{name}' not found — falling back to default browser.")
+        print(f"[Browser] '{name}' not found â€” falling back to default browser.")
 
     if not url:
         return "Could not find a browser to open."
 
-    # Default browser via the OS — exactly like the user clicking a link.
+    # Default browser via the OS â€” exactly like the user clicking a link.
     try:
         if _OS == "Windows":
-            os.startfile(url)                       # ShellExecute → default browser
+            os.startfile(url)                       # ShellExecute â†’ default browser
         elif _OS == "Darwin":
             subprocess.run(["open", url], check=True, timeout=10)
         else:
@@ -443,8 +443,8 @@ def _open_native(url: str, browser_name: Optional[str]) -> str:
 
 class _BrowserSession:
     """
-    Bir tarayıcı örneği için tam oturum.
-    Tüm tarayıcılar launch_persistent_context ile gerçek profil üzerinde açılır.
+    Bir tarayÄ±cÄ± Ã¶rneÄŸi iÃ§in tam oturum.
+    TÃ¼m tarayÄ±cÄ±lar launch_persistent_context ile gerÃ§ek profil Ã¼zerinde aÃ§Ä±lÄ±r.
     """
 
     def __init__(self, browser_name: str):
@@ -505,9 +505,9 @@ class _BrowserSession:
 
     async def _adopt_page(self) -> Page:
         """
-        launch_persistent_context zaten bir başlangıç sekmesi açar.
-        Yeni bir boş sekme (about:blank) açmak yerine o sekmeyi devralır —
-        böylece kullanıcı fazladan boş sekme görmez.
+        launch_persistent_context zaten bir baÅŸlangÄ±Ã§ sekmesi aÃ§ar.
+        Yeni bir boÅŸ sekme (about:blank) aÃ§mak yerine o sekmeyi devralÄ±r â€”
+        bÃ¶ylece kullanÄ±cÄ± fazladan boÅŸ sekme gÃ¶rmez.
         """
         await asyncio.sleep(0.3)
         pages = self._context.pages
@@ -515,8 +515,8 @@ class _BrowserSession:
 
     async def _launch(self):
         """
-        Tarayıcıyı gerçek kullanıcı profiliyle başlatır.
-        Context zaten açıksa hiçbir şey yapmaz.
+        TarayÄ±cÄ±yÄ± gerÃ§ek kullanÄ±cÄ± profiliyle baÅŸlatÄ±r.
+        Context zaten aÃ§Ä±ksa hiÃ§bir ÅŸey yapmaz.
         """
         if self._context is not None:
             return
@@ -533,7 +533,7 @@ class _BrowserSession:
 
         if engine_name == "firefox":
             profile = _firefox_profile_dir() or str(
-                Path.home() / ".VISION Vision vision_profiles" / "firefox"
+                Path.home() / ".VISION_profiles" / "firefox"
             )
             kwargs: dict = {
                 "headless":    False,
@@ -547,17 +547,17 @@ class _BrowserSession:
             try:
                 self._context = await engine_obj.launch_persistent_context(profile, **kwargs)
             except Exception as e:
-                print(f"[Browser] Firefox real profile failed ({e}), using VISION Vision vision profile")
-                VISION Vision vision = str(Path.home() / ".VISION Vision vision_profiles" / "firefox_VISION Vision vision")
-                Path(VISION Vision vision).mkdir(parents=True, exist_ok=True)
-                self._context = await engine_obj.launch_persistent_context(VISION Vision vision, **kwargs)
+                print(f"[Browser] Firefox real profile failed ({e}), using VISION profile")
+                VISION = str(Path.home() / ".VISION_profiles" / "firefox_VISION")
+                Path(VISION).mkdir(parents=True, exist_ok=True)
+                self._context = await engine_obj.launch_persistent_context(VISION, **kwargs)
 
             self._page = await self._adopt_page()
-            print(f"[Browser] ✅ Firefox launched")
+            print(f"[Browser] âœ… Firefox launched")
             return
 
         if engine_name == "webkit":
-            safari_profile = str(Path.home() / ".VISION Vision vision_profiles" / "safari")
+            safari_profile = str(Path.home() / ".VISION_profiles" / "safari")
             Path(safari_profile).mkdir(parents=True, exist_ok=True)
             kwargs = {
                 "headless":    False,
@@ -568,7 +568,7 @@ class _BrowserSession:
             }
             self._context = await engine_obj.launch_persistent_context(safari_profile, **kwargs)
             self._page = await self._adopt_page()
-            print(f"[Browser] ✅ Safari launched")
+            print(f"[Browser] âœ… Safari launched")
             return
 
         profile = _real_profile_dir(self.browser_name)
@@ -602,23 +602,23 @@ class _BrowserSession:
         try:
             self._context = await engine_obj.launch_persistent_context(profile, **kwargs)
             self._page = await self._adopt_page()
-            print(f"[Browser] ✅ Launched [{label}] profile={profile}")
+            print(f"[Browser] âœ… Launched [{label}] profile={profile}")
             return
         except Exception as e:
-            print(f"[Browser] ⚠️  Real profile failed for {label}: {e}")
+            print(f"[Browser] âš ï¸  Real profile failed for {label}: {e}")
 
-        # Gerçek profil açılamadı (tarayıcı zaten açık / kilitli profil / yeni
-        # Chrome sürümleri otomasyonla gerçek profili engelliyor). Kalıcı
-        # VISION Vision vision otomasyon profiline geçilir — buraya bir kez giriş yapılan
-        # hesaplar sonraki oturumlarda da açık kalır.
-        VISION Vision vision_profile = str(Path.home() / ".VISION Vision vision_profiles" / self.browser_name)
-        Path(VISION Vision vision_profile).mkdir(parents=True, exist_ok=True)
-        print(f"[Browser] Retrying with VISION Vision vision profile: {VISION Vision vision_profile}")
+        # GerÃ§ek profil aÃ§Ä±lamadÄ± (tarayÄ±cÄ± zaten aÃ§Ä±k / kilitli profil / yeni
+        # Chrome sÃ¼rÃ¼mleri otomasyonla gerÃ§ek profili engelliyor). KalÄ±cÄ±
+        # VISION otomasyon profiline geÃ§ilir â€” buraya bir kez giriÅŸ yapÄ±lan
+        # hesaplar sonraki oturumlarda da aÃ§Ä±k kalÄ±r.
+        VISION_profile = str(Path.home() / ".VISION_profiles" / self.browser_name)
+        Path(VISION_profile).mkdir(parents=True, exist_ok=True)
+        print(f"[Browser] Retrying with VISION profile: {VISION_profile}")
 
         try:
-            self._context = await engine_obj.launch_persistent_context(VISION Vision vision_profile, **kwargs)
+            self._context = await engine_obj.launch_persistent_context(VISION_profile, **kwargs)
             self._page = await self._adopt_page()
-            print(f"[Browser] ✅ Launched [{label}] with VISION Vision vision profile "
+            print(f"[Browser] âœ… Launched [{label}] with VISION profile "
                   f"(sign-ins persist across sessions)")
         except Exception as e2:
             raise RuntimeError(f"Could not launch {self.browser_name}: {e2}") from e2
@@ -644,7 +644,7 @@ class _BrowserSession:
                 await p.goto(url, wait_until="domcontentloaded", timeout=30_000)
                 await asyncio.sleep(0.3)
             except PlaywrightTimeout:
-                pass   # page may have partially loaded — check URL below
+                pass   # page may have partially loaded â€” check URL below
             except Exception as e:
                 print(f"[Browser] goto exception (non-fatal): {e}")
             return p.url
@@ -652,7 +652,7 @@ class _BrowserSession:
         result_url = await _do_goto(page)
 
         if result_url in ("about:blank", "", None, prev_url) and prev_url in ("about:blank", "", None):
-            print(f"[Browser] Still blank after goto — retrying on new tab: {url}")
+            print(f"[Browser] Still blank after goto â€” retrying on new tab: {url}")
             try:
                 new_page   = await self._context.new_page()
                 self._page = new_page
@@ -732,9 +732,9 @@ class _BrowserSession:
                 el = page.locator(selector).first
                 await el.clear()
                 await el.type(str(value), delay=40)
-                results.append(f"✓ {selector}")
+                results.append(f"âœ“ {selector}")
             except Exception as e:
-                results.append(f"✗ {selector}: {e}")
+                results.append(f"âœ— {selector}: {e}")
         return "Form filled: " + ", ".join(results)
 
     async def smart_click(self, description: str) -> str:
@@ -805,7 +805,7 @@ class _BrowserSession:
     async def screenshot(self, path: str = None) -> str:
         page = await self._get_page()
         try:
-            save_path = path or str(Path.home() / "Desktop" / "VISION Vision vision_screenshot.png")
+            save_path = path or str(Path.home() / "Desktop" / "VISION_screenshot.png")
             await page.screenshot(path=save_path, full_page=False)
             return f"Screenshot saved: {save_path}"
         except Exception as e:
@@ -840,7 +840,7 @@ class _BrowserSession:
         return f"{self.browser_name} closed."
 
 class _SessionRegistry:
-    """Tüm aktif tarayıcı oturumlarını yönetir."""
+    """TÃ¼m aktif tarayÄ±cÄ± oturumlarÄ±nÄ± yÃ¶netir."""
 
     def __init__(self):
         self._sessions:        dict[str, _BrowserSession] = {}
@@ -849,7 +849,7 @@ class _SessionRegistry:
         self._last_native_url: str                        = ""
 
     def has(self, browser_name: str | None = None) -> bool:
-        """Bu tarayıcı için (veya hiç) aktif bir otomasyon oturumu var mı?"""
+        """Bu tarayÄ±cÄ± iÃ§in (veya hiÃ§) aktif bir otomasyon oturumu var mÄ±?"""
         with self._lock:
             if not browser_name:
                 return bool(self._sessions)
@@ -860,7 +860,7 @@ class _SessionRegistry:
         self._last_native_url = url
 
     def pop_native_url(self) -> str:
-        """Son native açılan URL'yi bir kez döndürür (tekrarı önlemek için tüketilir)."""
+        """Son native aÃ§Ä±lan URL'yi bir kez dÃ¶ndÃ¼rÃ¼r (tekrarÄ± Ã¶nlemek iÃ§in tÃ¼ketilir)."""
         url, self._last_native_url = self._last_native_url, ""
         return url
 
@@ -885,7 +885,7 @@ class _SessionRegistry:
         browser_name = _ALIASES.get(browser_name.lower().strip(), browser_name.lower().strip())
         self._get_or_create(browser_name)
         self._active_browser = browser_name
-        return f"Active browser → {browser_name}"
+        return f"Active browser â†’ {browser_name}"
 
     def close_one(self, browser_name: str) -> str:
         with self._lock:
@@ -916,8 +916,8 @@ class _SessionRegistry:
                 return "No active browser sessions."
             lines = []
             for name in self._sessions:
-                marker = " ◀ active" if name == self._active_browser else ""
-                lines.append(f"  • {name}{marker}")
+                marker = " â—€ active" if name == self._active_browser else ""
+                lines.append(f"  â€¢ {name}{marker}")
             return "Open browsers:\n" + "\n".join(lines)
 
 
@@ -956,12 +956,12 @@ def browser_control(
         _log(player, result)
         return result
 
-    # ── Gezinme HER ZAMAN native ─────────────────────────────────────────────
-    # go_to / search / new_tab siteyi kullanıcının kendi tarayıcısında açar —
-    # kendi profili, giriş yapılmış hesapları ve açılış sayfasıyla; tıpkı
-    # kullanıcının kendisi açmış gibi. about:blank'li kontrollü pencere burada
-    # asla açılmaz. Tek istisna: hâlihazırda süren bir otomasyon akışı varsa
-    # gezinme o pencerede devam eder (çok adımlı görevler bölünmesin diye).
+    # â”€â”€ Gezinme HER ZAMAN native â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+    # go_to / search / new_tab siteyi kullanÄ±cÄ±nÄ±n kendi tarayÄ±cÄ±sÄ±nda aÃ§ar â€”
+    # kendi profili, giriÅŸ yapÄ±lmÄ±ÅŸ hesaplarÄ± ve aÃ§Ä±lÄ±ÅŸ sayfasÄ±yla; tÄ±pkÄ±
+    # kullanÄ±cÄ±nÄ±n kendisi aÃ§mÄ±ÅŸ gibi. about:blank'li kontrollÃ¼ pencere burada
+    # asla aÃ§Ä±lmaz. Tek istisna: hÃ¢lihazÄ±rda sÃ¼ren bir otomasyon akÄ±ÅŸÄ± varsa
+    # gezinme o pencerede devam eder (Ã§ok adÄ±mlÄ± gÃ¶revler bÃ¶lÃ¼nmesin diye).
     if action in ("go_to", "search", "new_tab"):
         if _registry.has(browser):
             sess = _registry.get(browser)
@@ -993,10 +993,10 @@ def browser_control(
         _log(player, result)
         return result
 
-    # ── Etkileşimli aksiyonlar (tıklama/yazma/okuma…) ────────────────────────
-    # Bunlar fiziksel olarak kontrol edilebilir bir tarayıcı gerektirir;
-    # yalnızca burada otomasyon penceresi açılır ve açılır açılmaz kullanıcının
-    # son gezindiği sayfaya gider — boş sayfada beklemez.
+    # â”€â”€ EtkileÅŸimli aksiyonlar (tÄ±klama/yazma/okuma…) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+    # Bunlar fiziksel olarak kontrol edilebilir bir tarayÄ±cÄ± gerektirir;
+    # yalnÄ±zca burada otomasyon penceresi aÃ§Ä±lÄ±r ve aÃ§Ä±lÄ±r aÃ§Ä±lmaz kullanÄ±cÄ±nÄ±n
+    # son gezindiÄŸi sayfaya gider â€” boÅŸ sayfada beklemez.
     try:
         sess = _registry.get(browser)
     except Exception as e:

@@ -1,5 +1,5 @@
 """
-ProactiveEngine 2.0 — context-aware, time-aware, non-repetitive background prompting.
+ProactiveEngine 2.0 â€” context-aware, time-aware, non-repetitive background prompting.
 Gemini decides what to say; this module decides WHEN and builds a rich context snapshot.
 """
 import time
@@ -8,18 +8,18 @@ from datetime import datetime
 
 class ProactiveEngine:
     """
-    Decides when VISION Vision vision should speak unprompted and builds a context-rich prompt.
+    Decides when VISION should speak unprompted and builds a context-rich prompt.
 
     Improvements over 1.0:
       - Time-of-day awareness  (morning / afternoon / evening / night)
       - Monitor-topic awareness (what the user is tracking)
       - Recent-session context  (last few turns of the current conversation)
       - Non-repetitive          (rotates context focus to avoid same opener)
-      - Smarter silence gate    (doesn't fire while VISION Vision vision is speaking)
+      - Smarter silence gate    (doesn't fire while VISION is speaking)
 
     Defaults:
-      min_silence_secs  — 900 s  (15 min) user must be silent before any check
-      check_cooldown    — 1200 s (20 min) minimum gap between proactive messages
+      min_silence_secs  â€” 900 s  (15 min) user must be silent before any check
+      check_cooldown    â€” 1200 s (20 min) minimum gap between proactive messages
     """
 
     def __init__(
@@ -32,7 +32,7 @@ class ProactiveEngine:
         self._last_triggered  = 0.0
         self._rotation        = 0          # cycles through context focus areas
 
-    # ── Trigger gate ───────────────────────────────────────────────────────────
+    # â”€â”€ Trigger gate â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
     def should_trigger(self, last_user_speech: float) -> bool:
         now = time.monotonic()
@@ -45,7 +45,7 @@ class ProactiveEngine:
         self._last_triggered = time.monotonic()
         self._rotation      += 1
 
-    # ── Prompt builder ─────────────────────────────────────────────────────────
+    # â”€â”€ Prompt builder â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
     def build_prompt(
         self,
@@ -61,7 +61,7 @@ class ProactiveEngine:
 
         now      = datetime.now()
         hour     = now.hour
-        time_str = now.strftime("%A, %B %d, %Y — %I:%M %p")
+        time_str = now.strftime("%A, %B %d, %Y â€” %I:%M %p")
 
         # Time-of-day label
         if   6  <= hour < 12:  period = "morning"
@@ -85,7 +85,7 @@ class ProactiveEngine:
             )
         else:
             focus = (
-                "Focus on something genuinely interesting or useful — "
+                "Focus on something genuinely interesting or useful â€” "
                 "a fact, a suggestion, or a question based on what you know about this person."
             )
 

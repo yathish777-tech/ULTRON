@@ -1,6 +1,6 @@
 """
-BackgroundMonitor — user-configured topic watching.
-Checks DDG news once per day per topic; alerts VISION Vision vision when a new headline appears.
+BackgroundMonitor â€” user-configured topic watching.
+Checks DDG news once per day per topic; alerts VISION when a new headline appears.
 No crypto, no finance, no uninvited tracking.
 """
 import hashlib
@@ -10,14 +10,14 @@ from datetime import datetime
 from pathlib import Path
 
 
-# ── Blocked categories (never monitor regardless of what user says) ────────────
+# â”€â”€ Blocked categories (never monitor regardless of what user says) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 _BLOCKED = {
-    # Marka / varlık adları — her dilde aynı yazılır
+    # Marka / varlÄ±k adlarÄ± â€” her dilde aynÄ± yazÄ±lÄ±r
     "bitcoin", "ethereum", "dogecoin", "solana", "binance",
     "nft", "blockchain", "defi", "altcoin", "memecoin", "coin", "token",
-    # "kripto" kökünün farklı dillerdeki yazılışları
-    "crypto", "kripto", "cripto", "krypto", "крипто", "仮想通貨", "暗号資産",
+    # "kripto" kÃ¶kÃ¼nÃ¼n farklÄ± dillerdeki yazÄ±lÄ±ÅŸlarÄ±
+    "crypto", "kripto", "cripto", "krypto", "ÐºÑ€Ð¸Ð¿Ñ‚Ð¾", "ä»®æƒ³é€šè²¨", "æš—å·è³‡ç”£",
     "cryptocurrency",
 }
 
@@ -26,7 +26,7 @@ def _is_blocked(topic: str) -> bool:
     return any(word in t for word in _BLOCKED)
 
 
-# ── Slug / hash helpers ────────────────────────────────────────────────────────
+# â”€â”€ Slug / hash helpers â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 def _slug(topic: str) -> str:
     return re.sub(r"[^a-z0-9]+", "_", topic.lower().strip())[:40].strip("_")
@@ -35,7 +35,7 @@ def _title_hash(title: str) -> str:
     return hashlib.md5(title.encode("utf-8", errors="ignore")).hexdigest()[:12]
 
 
-# ── Memory I/O ─────────────────────────────────────────────────────────────────
+# â”€â”€ Memory I/O â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 def _load() -> dict:
     from memory.memory_manager import load_memory
@@ -54,7 +54,7 @@ def _save(monitors: dict) -> None:
         )
 
 
-# ── Public API ─────────────────────────────────────────────────────────────────
+# â”€â”€ Public API â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 def add_monitor(topic: str) -> str:
     topic = topic.strip()
@@ -73,7 +73,7 @@ def add_monitor(topic: str) -> str:
         "last_hash":  "",
     }
     _save(monitors)
-    print(f"[Monitor] ➕ Added: {topic}")
+    print(f"[Monitor] âž• Added: {topic}")
     return f"Now monitoring: {topic}"
 
 
@@ -102,7 +102,7 @@ def list_monitors() -> list[str]:
 def check_all() -> list[str]:
     """
     Run all pending topic checks (once per day per topic).
-    Returns a list of [MONITOR_ALERT] strings — empty if nothing new.
+    Returns a list of [MONITOR_ALERT] strings â€” empty if nothing new.
     """
     from actions.web_search import _ddg_news
 
@@ -136,7 +136,7 @@ def check_all() -> list[str]:
             changed = True
 
             if h == data.get("last_hash"):
-                continue                 # same headline as last check — no alert
+                continue                 # same headline as last check â€” no alert
 
             monitors[slug]["last_hash"] = h
 
@@ -148,10 +148,10 @@ def check_all() -> list[str]:
             if source:
                 parts.append(f"Source: {source}")
             alerts.append("\n".join(parts))
-            print(f"[Monitor] 🔔 New headline for '{topic}': {title[:60]}")
+            print(f"[Monitor] ðŸ”” New headline for '{topic}': {title[:60]}")
 
         except Exception as e:
-            print(f"[Monitor] ⚠️ Check failed for '{topic}': {e}")
+            print(f"[Monitor] âš ï¸ Check failed for '{topic}': {e}")
 
     if changed:
         _save(monitors)

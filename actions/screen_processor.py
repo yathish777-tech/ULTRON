@@ -59,7 +59,7 @@ def _save_config_key(key: str, value) -> None:
         cfg[key] = value
         _CONFIG_PATH.write_text(json.dumps(cfg, indent=4), encoding="utf-8")
     except Exception as e:
-        print(f"[Vision] ⚠️  Could not save config key '{key}': {e}")
+        print(f"[Vision] âš ï¸  Could not save config key '{key}': {e}")
 
 
 def _get_api_key() -> str:
@@ -82,12 +82,12 @@ _IMG_MAX_H = 720
 _JPEG_Q    = 82
 
 _SYSTEM_PROMPT = (
-    "You are VISION Vision vision, Tony Stark's AI assistant. "
+    "You are VISION, Tony Stark's AI assistant. "
     "You are given an image from either the user's screen or their webcam. "
     "Analyze what you see with detail and intelligence. "
     "Describe objects, text, people, components, and their context clearly. "
     "For technical questions (circuits, code, hardware) give specific, expert answers. "
-    "Be concise — 2-4 sentences — unless the question demands more detail. "
+    "Be concise â€” 2-4 sentences â€” unless the question demands more detail. "
     "Speak directly to the user ('I can see...', 'You have...'). "
     "Address the user as 'sir' depending on the language they used."
 )
@@ -104,7 +104,7 @@ def _compress(img_bytes: bytes, source_format: str = "PNG") -> tuple[bytes, str]
         img.save(buf, format="JPEG", quality=_JPEG_Q, optimize=False)
         return buf.getvalue(), "image/jpeg"
     except Exception as e:
-        print(f"[Vision] ⚠️  Image compress failed: {e}")
+        print(f"[Vision] âš ï¸  Image compress failed: {e}")
         return img_bytes, f"image/{source_format.lower()}"
 
 def _capture_screen() -> tuple[bytes, str]:
@@ -153,15 +153,15 @@ def _probe_camera(index: int, backend: int, warmup: int = 5) -> bool:
 def _detect_camera_index() -> int:
 
     backend = _cv2_backend()
-    print("[Vision] 🔍 Auto-detecting camera...")
+    print("[Vision] ðŸ” Auto-detecting camera...")
     for idx in range(6):
         if _probe_camera(idx, backend):
-            print(f"[Vision] ✅ Camera found at index {idx}")
+            print(f"[Vision] âœ… Camera found at index {idx}")
             _save_config_key("camera_index", idx)
             return idx
-        print(f"[Vision] ⚠️  Camera index {idx}: no usable frame")
+        print(f"[Vision] âš ï¸  Camera index {idx}: no usable frame")
 
-    print("[Vision] ⚠️  No camera found — defaulting to index 0")
+    print("[Vision] âš ï¸  No camera found â€” defaulting to index 0")
     _save_config_key("camera_index", 0)
     return 0
 
@@ -231,11 +231,11 @@ class _VisionSession:
 
         if not self._ready_evt.wait(timeout=timeout):
             raise RuntimeError(f"Vision session did not connect within {timeout}s.")
-        print("[Vision] ✅ Session ready")
+        print("[Vision] âœ… Session ready")
 
     def analyze(self, image_bytes: bytes, mime_type: str, user_text: str) -> None:
         if not self._loop or not self._out_queue:
-            print("[Vision] ⚠️  Session not started — dropping request")
+            print("[Vision] âš ï¸  Session not started â€” dropping request")
             return
         asyncio.run_coroutine_threadsafe(
             self._out_queue.put((image_bytes, mime_type, user_text)),
@@ -274,14 +274,14 @@ class _VisionSession:
         backoff = 2.0
         while True:
             try:
-                print("[Vision] 🔌 Connecting...")
+                print("[Vision] ðŸ”Œ Connecting...")
                 async with client.aio.live.connect(
                     model=_LIVE_MODEL, config=config
                 ) as session:
                     self._session = session
                     self._ready_evt.set()
                     backoff = 2.0  
-                    print("[Vision] ✅ Connected")
+                    print("[Vision] âœ… Connected")
 
                     async with asyncio.TaskGroup() as tg:
                         tg.create_task(self._send_loop())
@@ -290,12 +290,12 @@ class _VisionSession:
 
             except* Exception as eg:
                 for exc in eg.exceptions:
-                    print(f"[Vision] ⚠️  Session error: {exc}")
+                    print(f"[Vision] âš ï¸  Session error: {exc}")
             finally:
                 self._session = None
                 self._ready_evt.clear()
 
-            print(f"[Vision] 🔄 Reconnecting in {backoff:.0f}s...")
+            print(f"[Vision] ðŸ”„ Reconnecting in {backoff:.0f}s...")
             await asyncio.sleep(backoff)
             backoff = min(backoff * 1.5, 30.0)
             self._ready_evt.set()  
@@ -304,7 +304,7 @@ class _VisionSession:
         while True:
             image_bytes, mime_type, user_text = await self._out_queue.get()
             if not self._session:
-                print("[Vision] ⚠️  No session — dropping image")
+                print("[Vision] âš ï¸  No session â€” dropping image")
                 continue
             try:
                 b64 = base64.b64encode(image_bytes).decode("ascii")
@@ -317,10 +317,10 @@ class _VisionSession:
                     },
                     turn_complete=True,
                 )
-                print(f"[Vision] 📤 Sent {len(image_bytes):,} bytes — '{user_text[:60]}'")
+                print(f"[Vision] ðŸ“¤ Sent {len(image_bytes):,} bytes â€” '{user_text[:60]}'")
             except Exception as e:
-                print(f"[Vision] ⚠️  Send error: {e}")
-                raise  # propagate to TaskGroup → triggers session reconnect
+                print(f"[Vision] âš ï¸  Send error: {e}")
+                raise  # propagate to TaskGroup â†’ triggers session reconnect
 
     async def _recv_loop(self) -> None:
         transcript: list[str] = []
@@ -342,10 +342,10 @@ class _VisionSession:
                     if transcript and self._player:
                         full = re.sub(r"\s+", " ", " ".join(transcript)).strip()
                         if full:
-                            self._player.write_log(f"VISION Vision vision: {full}")
-                            print(f"[Vision] 💬 {full}")
+                            self._player.write_log(f"VISION: {full}")
+                            print(f"[Vision] ðŸ’¬ {full}")
                     transcript = []
-                    # Auto-close camera ~2s after VISION Vision vision finishes speaking
+                    # Auto-close camera ~2s after VISION finishes speaking
                     if self._player and hasattr(self._player, "stop_camera_stream"):
                         async def _deferred_close():
                             await asyncio.sleep(2.0)
@@ -356,7 +356,7 @@ class _VisionSession:
                         asyncio.create_task(_deferred_close())
 
         except Exception as e:
-            print(f"[Vision] ⚠️  Recv error: {e}")
+            print(f"[Vision] âš ï¸  Recv error: {e}")
             raise  
 
     async def _play_loop(self) -> None:
@@ -372,7 +372,7 @@ class _VisionSession:
                 chunk = await self._audio_in.get()
                 await asyncio.to_thread(stream.write, chunk)
         except Exception as e:
-            print(f"[Vision] ❌ Play error: {e}")
+            print(f"[Vision] âŒ Play error: {e}")
             raise
         finally:
             stream.stop()
@@ -405,36 +405,36 @@ def screen_process(
     angle     = params.get("angle", "screen").lower().strip()
 
     if not user_text:
-        print("[Vision] ⚠️  No question provided — aborting")
+        print("[Vision] âš ï¸  No question provided â€” aborting")
         return False
 
-    print(f"[Vision] ▶ angle={angle!r}  question='{user_text[:80]}'")
+    print(f"[Vision] â–¶ angle={angle!r}  question='{user_text[:80]}'")
 
     try:
         _ensure_session(player=player)
     except Exception as e:
-        print(f"[Vision] ❌ Could not start session: {e}")
+        print(f"[Vision] âŒ Could not start session: {e}")
         return False
 
     try:
         if angle == "camera":
             image_bytes, mime_type = _capture_camera()
-            print(f"[Vision] 📷 Camera: {len(image_bytes):,} bytes")
+            print(f"[Vision] ðŸ“· Camera: {len(image_bytes):,} bytes")
             if player and hasattr(player, "start_camera_stream"):
                 try:
                     player.start_camera_stream()
                 except Exception as _e:
-                    print(f"[Vision] ⚠️  Camera stream failed: {_e}")
+                    print(f"[Vision] âš ï¸  Camera stream failed: {_e}")
             elif player and hasattr(player, "show_camera_frame"):
                 try:
                     player.show_camera_frame(image_bytes)
                 except Exception as _e:
-                    print(f"[Vision] ⚠️  Camera preview failed: {_e}")
+                    print(f"[Vision] âš ï¸  Camera preview failed: {_e}")
         else:
             image_bytes, mime_type = _capture_screen()
-            print(f"[Vision] 🖥️  Screen: {len(image_bytes):,} bytes")
+            print(f"[Vision] ðŸ–¥ï¸  Screen: {len(image_bytes):,} bytes")
     except Exception as e:
-        print(f"[Vision] ❌ Capture error: {e}")
+        print(f"[Vision] âŒ Capture error: {e}")
         return False
 
     _session.analyze(image_bytes, mime_type, user_text)
@@ -445,12 +445,12 @@ def warmup_session(player=None) -> None:
     try:
         _ensure_session(player=player)
     except Exception as e:
-        print(f"[Vision] ⚠️  Warmup failed: {e}")
+        print(f"[Vision] âš ï¸  Warmup failed: {e}")
 
 if __name__ == "__main__":
     print("[TEST] screen_processor.py")
     print("=" * 52)
-    mode = input("angle — screen / camera (default: screen): ").strip().lower() or "screen"
+    mode = input("angle â€” screen / camera (default: screen): ").strip().lower() or "screen"
     q    = input("Question (Enter = default): ").strip() or "What do you see? Be brief."
 
     t0 = time.perf_counter()
@@ -459,6 +459,6 @@ if __name__ == "__main__":
 
     t1 = time.perf_counter()
     ok = screen_process({"angle": mode, "text": q})
-    print(f"Queued in {time.perf_counter()-t1:.3f}s — waiting for audio...")
+    print(f"Queued in {time.perf_counter()-t1:.3f}s â€” waiting for audio...")
     time.sleep(10)
     print("Done." if ok else "Failed.")

@@ -10,7 +10,7 @@ class RealLLM:
     def __init__(self):
         check_llm_readiness(auto_pull=True)
         self.messages = [
-            {"role": "system", "content": """You are VISION Vision vision speaking naturally with a human over a live WhatsApp voice call.
+            {"role": "system", "content": """You are VISION speaking naturally with a human over a live WhatsApp voice call.
 
 Respond conversationally and naturally.
 Keep responses concise (approximately 1 to 3 short sentences) for natural voice phone conversation.

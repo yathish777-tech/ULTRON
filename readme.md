@@ -1,4 +1,4 @@
-# ?? VISION Vision vision (VISION Vision vision) — Advanced AI Assistant & Autonomous Voice Agent
+# ?? VISION (VISION) â€” Advanced AI Assistant & Autonomous Voice Agent
 
 [![Python 3.11](https://img.shields.io/badge/python-3.11-blue.svg)](https://www.python.org/downloads/release/python-3110/)
 [![Tests](https://img.shields.io/badge/unit%20tests-50%20passed-brightgreen.svg)]()
@@ -15,7 +15,7 @@ An autonomous, multi-modal personal AI assistant capable of real-time voice conv
 - **?? GPU-Accelerated Speech Processing**: Native CUDA support on NVIDIA GPUs (e.g. RTX 3050+) for ultra-fast Whisper speech-to-text with automatic graceful CPU fallback (int8).
 - **?? Drone Flight Control Plugin**: Autonomous physical and simulated drone control for KY-UFO drones with automatic calibration and countdown sequence.
 - **??? Desktop & OS Automation**: Full control over windows, system volume, browser navigation, YouTube, files, apps, and hardware telemetry.
-- **?? Zero-Code Plugin Engine**: Drop any .py file into plugins/ and VISION Vision vision dynamically registers the skill on launch with crash isolation.
+- **?? Zero-Code Plugin Engine**: Drop any .py file into plugins/ and VISION dynamically registers the skill on launch with crash isolation.
 
 ---
 
@@ -36,8 +36,8 @@ An autonomous, multi-modal personal AI assistant capable of real-time voice conv
 ### 1. Clone the Repository
 
 `powershell
-git clone https://github.com/deestudio028-droid/VISION Vision vision.git
-cd VISION Vision vision
+git clone https://github.com/deestudio028-droid/VISION.git
+cd VISION
 `
 
 ### 2. Set Up a Python Virtual Environment
@@ -81,7 +81,7 @@ Edit config/api_keys.json:
         "whatsapp_monitor": true,
         "whatsapp_voice_bridge": true
     },
-    "assistant_name": "VISION Vision vision",
+    "assistant_name": "VISION",
     "user_name": "Sir",
     "ui_color": "#00d4ff"
 }
@@ -111,7 +111,7 @@ To enable two-way AI voice calls through WhatsApp:
 
 ## ?? Running the Assistant
 
-### Launching the Full VISION Vision vision HUD Interface
+### Launching the Full VISION HUD Interface
 Starts the futuristic PyQt6 HUD with visual waveforms, telemetry, camera feed, and Gemini Live streaming:
 
 `powershell
@@ -145,7 +145,7 @@ Ollama (llama3.2) Generates Concise Response
        ?
 EdgeTTS Speaks Response into Virtual Audio Cable
        ?
-Remote Person Hears VISION Vision vision in Real Time
+Remote Person Hears VISION in Real Time
        ?
 (Acoustic Cooldown & Self-Hearing Discard)
        ?
@@ -177,26 +177,26 @@ python -c "from core.llm_client import check_llm_readiness; check_llm_readiness(
 ## ?? Repository Structure
 
 `	ext
-VISION Vision vision/
+VISION/
 +-- main.py                          # Main entry point & Gemini Live loop
 +-- ui.py                            # Futuristic PyQt6 interface & HUD
 +-- setup.py                         # First-time configuration wizard
 +-- live_test_bridge.py              # WhatsApp 2-way live conversation bridge runner
 +-- requirements.txt                 # Project dependencies
 +-- core/
-¦   +-- llm_client.py                # Ollama & OpenAI API streaming client
-¦   +-- stt.py                       # Faster-Whisper (CUDA) & Vosk offline STT
-¦   +-- tts.py                       # EdgeTTS & local TTS player with device routing
-¦   +-- plugin_loader.py             # Dynamic plugin discovery & crash isolation
+Â¦   +-- llm_client.py                # Ollama & OpenAI API streaming client
+Â¦   +-- stt.py                       # Faster-Whisper (CUDA) & Vosk offline STT
+Â¦   +-- tts.py                       # EdgeTTS & local TTS player with device routing
+Â¦   +-- plugin_loader.py             # Dynamic plugin discovery & crash isolation
 +-- plugins/
-¦   +-- whatsapp_voice_bridge.py     # 2-way audio call state machine & VAD
-¦   +-- whatsapp_desktop_call.py     # WhatsApp Desktop UIA / keyboard automation
-¦   +-- whatsapp_monitor.py          # Notification monitoring
-¦   +-- ky_ufo_drone.py              # Drone flight control plugin
+Â¦   +-- whatsapp_voice_bridge.py     # 2-way audio call state machine & VAD
+Â¦   +-- whatsapp_desktop_call.py     # WhatsApp Desktop UIA / keyboard automation
+Â¦   +-- whatsapp_monitor.py          # Notification monitoring
+Â¦   +-- ky_ufo_drone.py              # Drone flight control plugin
 +-- tests/
-¦   +-- test_whatsapp_voice_bridge.py # 50 unit tests for bridge and audio safety
-¦   +-- test_whatsapp_desktop_call.py # Tests for UI automation
-¦   +-- test_ky_ufo_drone.py         # Tests for drone telemetry & commands
+Â¦   +-- test_whatsapp_voice_bridge.py # 50 unit tests for bridge and audio safety
+Â¦   +-- test_whatsapp_desktop_call.py # Tests for UI automation
+Â¦   +-- test_ky_ufo_drone.py         # Tests for drone telemetry & commands
 +-- config/
     +-- api_keys.json.example        # Configuration template
 `

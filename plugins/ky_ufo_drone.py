@@ -1,6 +1,6 @@
 """
-VISION Vision vision Plugin for KY UFO Drone offline simulation and real-hardware readiness.
-Translates VISION Vision vision natural language intent into drone.controller commands.
+VISION Plugin for KY UFO Drone offline simulation and real-hardware readiness.
+Translates VISION natural language intent into drone.controller commands.
 """
 
 import sys
@@ -206,7 +206,7 @@ def run(parameters: dict, player=None, session_memory=None) -> str:
         )
         if player:
             try:
-                player.write_log(f"VISION Vision vision: {result_text}")
+                player.write_log(f"VISION: {result_text}")
             except Exception:
                 pass
         return result_text
@@ -219,7 +219,7 @@ def run(parameters: dict, player=None, session_memory=None) -> str:
                 result_text = f"Mode: {_controller.mode}\\nTransmission: False\\nError: {res['error']}"
                 if player:
                     try:
-                        player.write_log(f"VISION Vision vision: {result_text}")
+                        player.write_log(f"VISION: {result_text}")
                     except Exception:
                         pass
                 return result_text
@@ -232,7 +232,7 @@ def run(parameters: dict, player=None, session_memory=None) -> str:
             import time
             if player:
                 try:
-                    player.write_log(f"VISION Vision vision: Commencing automatic Pre-Flight Calibration...")
+                    player.write_log(f"VISION: Commencing automatic Pre-Flight Calibration...")
                 except Exception:
                     pass
             _controller.execute_command("calibrate", confirm_physical=True)
@@ -241,7 +241,7 @@ def run(parameters: dict, player=None, session_memory=None) -> str:
             for count in [3, 2, 1]:
                 if player:
                     try:
-                        player.write_log(f"VISION Vision vision: Takeoff in {count}...")
+                        player.write_log(f"VISION: Takeoff in {count}...")
                     except Exception:
                         pass
                 time.sleep(1)
@@ -299,7 +299,7 @@ def run(parameters: dict, player=None, session_memory=None) -> str:
         
     if player:
         try:
-            player.write_log(f"VISION Vision vision: {result_text}")
+            player.write_log(f"VISION: {result_text}")
         except Exception:
             pass
             

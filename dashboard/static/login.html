@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
-  <title>VISION Vision vision</title>
+  <title>VISION</title>
   <style>
     *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
     :root {
@@ -137,25 +137,25 @@
     <div class="logo"><em>J</em>ARVIS</div>
     <div class="sub">Remote Access</div>
     <p id="reconnecting">Reconnecting…</p>
-    <p class="hint">Press <strong style="color:var(--text)">Remote Control</strong> in the VISION Vision vision desktop app to get a QR code or session key.</p>
+    <p class="hint">Press <strong style="color:var(--text)">Remote Control</strong> in the VISION desktop app to get a QR code or session key.</p>
     <div class="key-wrap">
       <input class="key-input" id="key" type="text" maxlength="6"
              autocomplete="off" autocorrect="off" spellcheck="false"
-             placeholder="· · · · · ·">
+             placeholder="Â· Â· Â· Â· Â· Â·">
     </div>
     <div class="err" id="err"></div>
     <button class="btn" onclick="doLogin()">CONNECT</button>
     <p class="voice-note">
-      🎤 <strong style="color:var(--text)">Voice commands:</strong> open
+      ðŸŽ¤ <strong style="color:var(--text)">Voice commands:</strong> open
       <code>chrome://flags</code> on your phone, search
-      <code>Insecure origins treated as secure</code>, add your VISION Vision vision URL, tap Relaunch.
+      <code>Insecure origins treated as secure</code>, add your VISION URL, tap Relaunch.
     </p>
   </div>
 
   <script>
     // Try auto-reconnect with stored device token (set on first QR login)
     (async function() {
-      const devTok = localStorage.getItem('VISION Vision vision_device_token');
+      const devTok = localStorage.getItem('VISION_device_token');
       if (!devTok) return;
       document.getElementById('reconnecting').style.display = 'block';
       try {
@@ -166,14 +166,14 @@
         });
         const d = await r.json();
         if (d.ok && d.token) {
-          sessionStorage.setItem('VISION Vision vision_key', d.key);
-          sessionStorage.setItem('VISION Vision vision_token', d.token);
+          sessionStorage.setItem('VISION_key', d.key);
+          sessionStorage.setItem('VISION_token', d.token);
           location.replace('/');
           return;
         }
       } catch (_) {}
-      // Device token rejected (server restarted) — clear it and show normal form
-      localStorage.removeItem('VISION Vision vision_device_token');
+      // Device token rejected (server restarted) â€” clear it and show normal form
+      localStorage.removeItem('VISION_device_token');
       document.getElementById('reconnecting').style.display = 'none';
     })();
 
@@ -202,8 +202,8 @@
         shake(); return;
       }
       if (data.ok && data.token) {
-        sessionStorage.setItem('VISION Vision vision_key', key);
-        sessionStorage.setItem('VISION Vision vision_token', data.token);
+        sessionStorage.setItem('VISION_key', key);
+        sessionStorage.setItem('VISION_token', data.token);
         location.href = '/';
       } else {
         inp.value = '';

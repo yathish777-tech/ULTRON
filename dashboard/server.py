@@ -1,9 +1,9 @@
 """
-dashboard/server.py — VISION Vision vision Local HTTP Dashboard
+dashboard/server.py â€” VISION Local HTTP Dashboard
 
 Plain HTTP on port 8000 (no SSL warnings, no firewall issues).
 Security at the application layer: AES-256-CBC with session-key-derived key.
-CryptoJS is auto-downloaded once and served locally — no CDN needed after that.
+CryptoJS is auto-downloaded once and served locally â€” no CDN needed after that.
 
 Install deps:  pip install fastapi "uvicorn[standard]" cryptography
 """
@@ -27,7 +27,7 @@ try:
 except ImportError:
     pass
 
-# python-multipart is required for file uploads — optional dependency
+# python-multipart is required for file uploads â€” optional dependency
 _UPLOAD_OK = False
 try:
     from fastapi import UploadFile, File as FastAPIFile
@@ -44,8 +44,8 @@ MAX_UPLOAD_MB = 500
 def _make_uploads_dir() -> Path:
     """Return (and create) the cross-platform uploads folder."""
     for candidate in [
-        Path.home() / "Downloads" / "VISION Vision vision Uploads",
-        Path.home() / "Documents" / "VISION Vision vision Uploads",
+        Path.home() / "Downloads" / "VISION Uploads",
+        Path.home() / "Documents" / "VISION Uploads",
         BASE_DIR / "uploads",
     ]:
         try:
@@ -69,17 +69,17 @@ def _get_gemini_key() -> str | None:
 _KEY_CHARS = [c for c in (string.ascii_uppercase + string.digits)
               if c not in ('O', 'I', 'L', '0', '1')]
 
-# ── AES-256-CBC ───────────────────────────────────────────────────────────────
-_AES_SALT = b'VISION Vision vision-DASHBOARD-v1'
+# â”€â”€ AES-256-CBC â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+_AES_SALT = b'VISION-DASHBOARD-v1'
 
 
 def _derive_key(session_key: str) -> bytes:
-    """SHA-256(sessionKey‖salt) → 32-byte AES-256 key (microseconds, no PBKDF2 needed)."""
+    """SHA-256(sessionKeyâ€–salt) â†’ 32-byte AES-256 key (microseconds, no PBKDF2 needed)."""
     return hashlib.sha256(session_key.encode('utf-8') + _AES_SALT).digest()
 
 
 def _decrypt_cbc(aes_key: bytes, enc_b64: str) -> str:
-    """Decrypt base64(IV[16] ‖ ciphertext) with AES-256-CBC + PKCS7."""
+    """Decrypt base64(IV[16] â€– ciphertext) with AES-256-CBC + PKCS7."""
     from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
     from cryptography.hazmat.primitives import padding as sym_pad
     raw      = base64.b64decode(enc_b64)
@@ -90,7 +90,7 @@ def _decrypt_cbc(aes_key: bytes, enc_b64: str) -> str:
     return (unpadder.update(padded) + unpadder.finalize()).decode('utf-8')
 
 
-# ── CryptoJS (auto-download once, served locally) ─────────────────────────────
+# â”€â”€ CryptoJS (auto-download once, served locally) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 _CRYPTOJS_CDN  = ("https://cdnjs.cloudflare.com/ajax/libs/"
                   "crypto-js/4.2.0/crypto-js.min.js")
 _CRYPTOJS_FILE = STATIC_DIR / "crypto-js.min.js"
@@ -99,21 +99,21 @@ _CRYPTOJS_FILE = STATIC_DIR / "crypto-js.min.js"
 def _ensure_network_access(port: int) -> None:
     """Cross-platform, best-effort: open port in the OS firewall for LAN access.
 
-    Runs in a background thread — never blocks uvicorn startup.
+    Runs in a background thread â€” never blocks uvicorn startup.
 
     Windows : writes a .bat file, runs it elevated via Windows ShellExecuteW
               (native UAC dialog, guaranteed to appear). One-time setup.
     macOS   : osascript admin dialog if the Application Firewall is on.
-    Linux   : pkexec GUI → sudo -n → prints manual command as fallback.
+    Linux   : pkexec GUI â†’ sudo -n â†’ prints manual command as fallback.
     """
     import sys, subprocess, os, tempfile, threading
 
-    # ── Windows ──────────────────────────────────────────────────────────────
+    # â”€â”€ Windows â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
     if sys.platform == "win32":
         import ctypes, time
 
-        port_rule = f"VISION Vision vision Dashboard Port {port}"
-        prog_rule  = "VISION Vision vision Dashboard Python"
+        port_rule = f"VISION Dashboard Port {port}"
+        prog_rule  = "VISION Dashboard Python"
         py_exe     = sys.executable
 
         def _netsh_rule_exists(name: str) -> bool:
@@ -146,7 +146,7 @@ def _ensure_network_access(port: int) -> None:
         if not need_port and not need_prog and not need_private:
             return  # already fully configured
 
-        # Build a .bat file — netsh + powershell, runs fast when elevated
+        # Build a .bat file â€” netsh + powershell, runs fast when elevated
         bat_lines = ["@echo off"]
         if need_private:
             bat_lines.append(
@@ -169,7 +169,7 @@ def _ensure_network_access(port: int) -> None:
             )
 
         bat_body = "\r\n".join(bat_lines) + "\r\n"
-        fd, bat_path = tempfile.mkstemp(suffix=".bat", prefix="VISION Vision vision_fw_")
+        fd, bat_path = tempfile.mkstemp(suffix=".bat", prefix="VISION_fw_")
         try:
             os.write(fd, bat_body.encode("mbcs"))   # Windows cmd.exe expects ANSI
             os.close(fd)
@@ -180,7 +180,7 @@ def _ensure_network_access(port: int) -> None:
                 pass
             return
 
-        # ── Try running directly (succeeds when already admin) ────────────────
+        # â”€â”€ Try running directly (succeeds when already admin) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
         try:
             r = subprocess.run(
                 [bat_path], capture_output=True, timeout=8, shell=True
@@ -195,11 +195,11 @@ def _ensure_network_access(port: int) -> None:
         except Exception:
             pass
 
-        # ── ShellExecuteW: native UAC elevation (most reliable on Windows) ────
+        # â”€â”€ ShellExecuteW: native UAC elevation (most reliable on Windows) â”€â”€â”€â”€
         # ShellExecuteW with verb "runas" always shows the UAC dialog regardless
-        # of UAC level settings. Non-blocking — uvicorn is already running.
+        # of UAC level settings. Non-blocking â€” uvicorn is already running.
         print("[Dashboard] One-time network setup required.")
-        print("[Dashboard] >>> A Windows security dialog will appear — click 'Yes' <<<")
+        print("[Dashboard] >>> A Windows security dialog will appear â€” click 'Yes' <<<")
         try:
             ret = ctypes.windll.shell32.ShellExecuteW(
                 None,       # hwnd  (no parent window)
@@ -213,11 +213,11 @@ def _ensure_network_access(port: int) -> None:
                 # ShellExecuteW returns immediately; bat finishes in ~1 second.
                 # Sleep briefly so the rules are in place before the first retry.
                 time.sleep(2)
-                print(f"[Dashboard] Network setup complete — port {port} is open.")
+                print(f"[Dashboard] Network setup complete â€” port {port} is open.")
                 print("[Dashboard] Refresh your phone browser to connect.")
             else:
                 print("[Dashboard] Setup was not allowed.")
-                print("[Dashboard] Phone connections may fail until VISION Vision vision is run as Administrator.")
+                print("[Dashboard] Phone connections may fail until VISION is run as Administrator.")
         except Exception as e:
             print(f"[Dashboard] Firewall setup error: {e}")
         finally:
@@ -231,7 +231,7 @@ def _ensure_network_access(port: int) -> None:
             threading.Thread(target=_cleanup, args=(bat_path,), daemon=True).start()
         return
 
-    # ── macOS ─────────────────────────────────────────────────────────────────
+    # â”€â”€ macOS â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
     if sys.platform == "darwin":
         fw_ctl = "/usr/libexec/ApplicationFirewall/socketfilterfw"
         try:
@@ -239,7 +239,7 @@ def _ensure_network_access(port: int) -> None:
                 [fw_ctl, "--getglobalstate"], capture_output=True, text=True, timeout=5,
             )
             if "disabled" in r.stdout.lower():
-                return  # firewall off — nothing to do
+                return  # firewall off â€” nothing to do
 
             py = sys.executable
             listed = subprocess.run(
@@ -248,7 +248,7 @@ def _ensure_network_access(port: int) -> None:
             if py in listed.stdout:
                 return  # already allowed
 
-            print("[Dashboard] One-time network setup — enter your password in the macOS dialog.")
+            print("[Dashboard] One-time network setup â€” enter your password in the macOS dialog.")
             subprocess.run(
                 ["osascript", "-e",
                  f'do shell script "{fw_ctl} --add {py} && {fw_ctl} --unblockapp {py}"'
@@ -256,10 +256,10 @@ def _ensure_network_access(port: int) -> None:
                 timeout=60,
             )
         except Exception:
-            pass  # macOS firewall is off by default — silent failure is fine
+            pass  # macOS firewall is off by default â€” silent failure is fine
         return
 
-    # ── Linux ─────────────────────────────────────────────────────────────────
+    # â”€â”€ Linux â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
     def _privileged(cmd: list[str]) -> bool:
         for prefix in (["pkexec"], ["sudo", "-n"]):
             try:
@@ -304,7 +304,7 @@ def _ensure_network_access(port: int) -> None:
             else:
                 print(f"[Dashboard] Run manually:  sudo iptables -A INPUT -p tcp --dport {port} -j ACCEPT")
     except FileNotFoundError:
-        pass  # no iptables means firewall is probably off — nothing to do
+        pass  # no iptables means firewall is probably off â€” nothing to do
 
 
 def _ensure_crypto_js() -> None:
@@ -314,7 +314,7 @@ def _ensure_crypto_js() -> None:
         import urllib.request
         print("[Dashboard] Downloading CryptoJS (one-time setup)…")
         urllib.request.urlretrieve(_CRYPTOJS_CDN, str(_CRYPTOJS_FILE))
-        print("[Dashboard] CryptoJS cached — will serve locally from now on.")
+        print("[Dashboard] CryptoJS cached â€” will serve locally from now on.")
     except Exception as e:
         print(f"[Dashboard] CryptoJS download failed: {e}")
         print(f"[Dashboard] Encryption will fall back to CDN load on client.")
@@ -323,7 +323,7 @@ def _ensure_crypto_js() -> None:
 _ensure_crypto_js()
 
 
-# ── helpers ───────────────────────────────────────────────────────────────────
+# â”€â”€ helpers â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 def _local_ip() -> str:
     """Return the best LAN-facing IPv4 address, no internet required."""
@@ -371,11 +371,11 @@ def _ensure_certs() -> bool:
     its own key, costs about a second, and happens exactly once.
 
     Returns True when a usable pair exists afterwards; False leaves the caller on
-    plain HTTP, which still works — the QR code simply encodes http:// instead.
+    plain HTTP, which still works â€” the QR code simply encodes http:// instead.
     """
     certs = BASE_DIR / "config" / "certs"
-    key_p = certs / "VISION Vision vision.key"
-    crt_p = certs / "VISION Vision vision.crt"
+    key_p = certs / "VISION.key"
+    crt_p = certs / "VISION.crt"
     if key_p.exists() and crt_p.exists():
         return True
 
@@ -387,7 +387,7 @@ def _ensure_certs() -> bool:
         from cryptography.hazmat.primitives.asymmetric import rsa
         from cryptography.x509.oid import NameOID
     except ImportError:
-        print("[Dashboard] cryptography not installed — serving over plain HTTP.")
+        print("[Dashboard] cryptography not installed â€” serving over plain HTTP.")
         print("[Dashboard] For HTTPS run:  pip install cryptography")
         return False
 
@@ -396,8 +396,8 @@ def _ensure_certs() -> bool:
         key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
 
         who = x509.Name([
-            x509.NameAttribute(NameOID.COMMON_NAME, "VISION Vision vision Dashboard"),
-            x509.NameAttribute(NameOID.ORGANIZATION_NAME, "VISION Vision vision"),
+            x509.NameAttribute(NameOID.COMMON_NAME, "VISION Dashboard"),
+            x509.NameAttribute(NameOID.ORGANIZATION_NAME, "VISION"),
         ])
 
         # The SAN has to cover every address the phone might use: the LAN IP the
@@ -409,7 +409,7 @@ def _ensure_certs() -> bool:
             if not lan.startswith("127."):
                 alt.append(x509.IPAddress(ipaddress.IPv4Address(lan)))
         except Exception:
-            pass          # no LAN address resolvable — localhost entries still work
+            pass          # no LAN address resolvable â€” localhost entries still work
 
         # Timezone-aware UTC: datetime.utcnow() is deprecated from Python 3.12 on,
         # and the builder normalises aware values to UTC itself.
@@ -436,14 +436,14 @@ def _ensure_certs() -> bool:
 
         try:
             import os as _os
-            _os.chmod(key_p, 0o600)   # best effort — largely a no-op on Windows
+            _os.chmod(key_p, 0o600)   # best effort â€” largely a no-op on Windows
         except Exception:
             pass
 
         print(f"[Dashboard] Generated a self-signed certificate for this machine: {certs}")
         return True
     except Exception as e:
-        print(f"[Dashboard] Certificate generation failed ({e}) — serving over plain HTTP.")
+        print(f"[Dashboard] Certificate generation failed ({e}) â€” serving over plain HTTP.")
         return False
 
 
@@ -451,29 +451,29 @@ def _read(name: str) -> str:
     return (STATIC_DIR / name).read_text(encoding="utf-8")
 
 
-# ── DashboardServer ───────────────────────────────────────────────────────────
+# â”€â”€ DashboardServer â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 class DashboardServer:
 
     def __init__(self):
         self._ip                          = _local_ip()
         self._tokens: set[str]            = set()
-        self._token_keys: dict[str, str]  = {}   # auth_token → session_key
-        self._aes_cache:  dict[str, bytes]= {}   # session_key → AES bytes
+        self._token_keys: dict[str, str]  = {}   # auth_token â†’ session_key
+        self._aes_cache:  dict[str, bytes]= {}   # session_key â†’ AES bytes
         self._clients: set[WebSocket]     = set()
         self._history: list[dict]         = []
         self._command_queue               = asyncio.Queue()
         self._wake_callback               = None
         self._connect_callback            = None
         self._pending_keys: dict[str, float] = {}
-        self._device_sessions: dict[str, dict] = {}  # device_token → {session_key}
+        self._device_sessions: dict[str, dict] = {}  # device_token â†’ {session_key}
         self._phone_audio_queue: asyncio.Queue    = asyncio.Queue(maxsize=200)
         self._uploads_dir                 = UPLOADS_DIR
         self._login_html                  = _read("login.html")
         self._app_html                    = _read("app.html")
         self.app                          = self._build_app()
 
-    # ── one-time key management ───────────────────────────────────────────
+    # â”€â”€ one-time key management â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
     def new_key(self, expiry_secs: int = 600) -> str:
         now = time.time()
@@ -485,7 +485,7 @@ class DashboardServer:
     @staticmethod
     def _ssl_enabled() -> bool:
         certs = BASE_DIR / "config" / "certs"
-        return (certs / "VISION Vision vision.key").exists() and (certs / "VISION Vision vision.crt").exists()
+        return (certs / "VISION.key").exists() and (certs / "VISION.crt").exists()
 
     def get_url(self) -> str:
         proto = "https" if self._ssl_enabled() else "http"
@@ -511,7 +511,7 @@ class DashboardServer:
         except Exception:
             return None
 
-    # ── callbacks ────────────────────────────────────────────────────────
+    # â”€â”€ callbacks â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
     def set_wake_callback(self, fn) -> None:
         self._wake_callback = fn
@@ -519,7 +519,7 @@ class DashboardServer:
     def set_connect_callback(self, fn) -> None:
         self._connect_callback = fn
 
-    # ── broadcast ────────────────────────────────────────────────────────
+    # â”€â”€ broadcast â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
     async def broadcast(self, msg: dict) -> None:
         self._history.append(msg)
@@ -533,7 +533,7 @@ class DashboardServer:
                 dead.add(ws)
         self._clients -= dead
 
-    # ── FastAPI app ───────────────────────────────────────────────────────
+    # â”€â”€ FastAPI app â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
     def _build_app(self) -> "FastAPI":
         app = FastAPI(docs_url=None, redoc_url=None)
@@ -581,14 +581,14 @@ class DashboardServer:
                 asyncio.create_task(self.broadcast(
                     {"type": "sys", "text": "Remote connection established."}
                 ))
-                # Bearer token in response body — no cookies needed (works on any browser/HTTP)
+                # Bearer token in response body â€” no cookies needed (works on any browser/HTTP)
                 return JSONResponse({"ok": True, "token": tok})
             return JSONResponse({"ok": False, "error": "Invalid or expired key"},
                                 status_code=401)
 
         @app.get("/auto-login")
         async def auto_login(key: str = ""):
-            """QR code target — validates one-time key, creates session, redirects phone."""
+            """QR code target â€” validates one-time key, creates session, redirects phone."""
             now = time.time()
             if not key or key not in self._pending_keys or self._pending_keys[key] <= now:
                 return HTMLResponse("""<!DOCTYPE html>
@@ -599,7 +599,7 @@ class DashboardServer:
   h2{color:#f87171;margin-bottom:12px}p{color:#5e6a7e;font-size:14px}
 </style></head>
 <body><div><h2>Link Expired</h2>
-<p>Press <strong style="color:#dde3ed">Remote Control</strong> in VISION Vision vision to get a new QR code.</p>
+<p>Press <strong style="color:#dde3ed">Remote Control</strong> in VISION to get a new QR code.</p>
 </div></body></html>""")
 
             del self._pending_keys[key]
@@ -625,12 +625,12 @@ class DashboardServer:
 </style></head>
 <body>
 <script>
-  sessionStorage.setItem('VISION Vision vision_token','{tok}');
-  sessionStorage.setItem('VISION Vision vision_key','{key}');
-  localStorage.setItem('VISION Vision vision_device_token','{dev_tok}');
+  sessionStorage.setItem('VISION_token','{tok}');
+  sessionStorage.setItem('VISION_key','{key}');
+  localStorage.setItem('VISION_device_token','{dev_tok}');
   setTimeout(function(){{location.replace('/')}},400);
 </script>
-<p>Connecting to VISION Vision vision…</p>
+<p>Connecting to VISION…</p>
 </body></html>""")
 
         @app.post("/api/device-login")
@@ -691,7 +691,7 @@ class DashboardServer:
                 self._wake_callback()
             return JSONResponse({"ok": True})
 
-        # ── Phone mic real-time audio → Gemini Live ──────────────────────────
+        # â”€â”€ Phone mic real-time audio â†’ Gemini Live â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
         @app.websocket("/ws/phone-audio")
         async def phone_audio_ws(websocket: WebSocket, token: str = ""):
@@ -719,7 +719,7 @@ class DashboardServer:
                     {"type": "sys", "text": "Phone microphone stopped."}
                 ))
 
-        # ── File sharing ──────────────────────────────────────────────────────
+        # â”€â”€ File sharing â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
         def _safe_filename(raw: str) -> str:
             name = Path(raw).name                          # strip path components
@@ -797,7 +797,7 @@ class DashboardServer:
 
         @app.get("/uploads/{filename}")
         async def download_file(filename: str, token: str = ""):
-            # Auth via query param — browser <a download> can't send custom headers
+            # Auth via query param â€” browser <a download> can't send custom headers
             tok = token.strip()
             if not tok or tok not in self._tokens:
                 return JSONResponse({"error": "Unauthorized"}, status_code=401)
@@ -837,14 +837,14 @@ class DashboardServer:
 
         return app
 
-    # ── serve ─────────────────────────────────────────────────────────────
+    # â”€â”€ serve â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
     async def _serve_alias(self) -> None:
         """Second HTTPS server on PORT+1 sharing the same app and in-memory state.
         Chrome HTTPS-upgrades any bare IP:PORT the user types, so this port also needs TLS.
-        User types IP:8001 → Chrome tries https → self-signed cert warning → accept once → done."""
-        ssl_key  = BASE_DIR / "config" / "certs" / "VISION Vision vision.key"
-        ssl_cert = BASE_DIR / "config" / "certs" / "VISION Vision vision.crt"
+        User types IP:8001 â†’ Chrome tries https â†’ self-signed cert warning â†’ accept once â†’ done."""
+        ssl_key  = BASE_DIR / "config" / "certs" / "VISION.key"
+        ssl_cert = BASE_DIR / "config" / "certs" / "VISION.crt"
         asyncio.get_event_loop().run_in_executor(None, _ensure_network_access, PORT + 1)
         cfg = uvicorn.Config(
             self.app, host="0.0.0.0", port=PORT + 1, log_level="warning",
@@ -855,11 +855,11 @@ class DashboardServer:
 
     async def serve(self) -> None:
         if not _DEPS_OK:
-            print("[Dashboard] fastapi/uvicorn not installed — dashboard disabled.")
+            print("[Dashboard] fastapi/uvicorn not installed â€” dashboard disabled.")
             print("[Dashboard] Run:  pip install fastapi 'uvicorn[standard]' cryptography")
             return
 
-        # Firewall setup runs in a thread — uvicorn starts immediately,
+        # Firewall setup runs in a thread â€” uvicorn starts immediately,
         # no waiting for UAC dialogs or subprocess timeouts.
         asyncio.get_event_loop().run_in_executor(None, _ensure_network_access, PORT)
 
@@ -867,8 +867,8 @@ class DashboardServer:
         _ensure_certs()
 
         use_ssl  = self._ssl_enabled()
-        ssl_key  = BASE_DIR / "config" / "certs" / "VISION Vision vision.key"
-        ssl_cert = BASE_DIR / "config" / "certs" / "VISION Vision vision.crt"
+        ssl_key  = BASE_DIR / "config" / "certs" / "VISION.key"
+        ssl_cert = BASE_DIR / "config" / "certs" / "VISION.crt"
 
         if use_ssl:
             asyncio.create_task(self._serve_alias())
@@ -880,5 +880,5 @@ class DashboardServer:
 
         proto = "https" if use_ssl else "http"
         print(f"[Dashboard] {proto}://{self._ip}:{PORT}")
-        print("[Dashboard] Press 'Remote Control' in VISION Vision vision UI to get the QR code.")
+        print("[Dashboard] Press 'Remote Control' in VISION UI to get the QR code.")
         await uvicorn.Server(cfg).serve()

@@ -1,7 +1,7 @@
 """
 Plugin discovery, validation, collision detection, and dispatch.
 
-Discovery runs once (VISION Vision visionLive.__init__ calls discover_plugins()); the resulting
+Discovery runs once (VISIONLive.__init__ calls discover_plugins()); the resulting
 PluginRegistry is cached for the process lifetime. Enable/disable state is re-read
 from config on every call to get_tool_declarations() / run() / list_for_ui(), so
 toggling a plugin does not require restarting the app or re-importing anything.
@@ -135,7 +135,7 @@ def discover_plugins(plugins_dir: Path, core_tool_names: set[str],
     Scans plugins_dir for *.py files (skips files starting with '_', e.g. __init__.py,
     _template.py, and any shared-helper modules an author prefixes with '_').
     Import errors, validation errors, and name collisions are logged and the offending
-    file is skipped — they NEVER raise out of this function and never abort the scan
+    file is skipped â€” they NEVER raise out of this function and never abort the scan
     of remaining files.
     """
     plugins_dir.mkdir(parents=True, exist_ok=True)
@@ -163,11 +163,11 @@ def discover_plugins(plugins_dir: Path, core_tool_names: set[str],
 
             if rec.valid and rec.name in core_tool_names:
                 rec = PluginRecord(name=rec.name, file=path.name,
-                                    error=f"Name '{rec.name}' collides with a core tool — rejected.")
+                                    error=f"Name '{rec.name}' collides with a core tool â€” rejected.")
             elif rec.valid and rec.name in valid:
                 other = valid[rec.name].file
                 rec = PluginRecord(name=rec.name, file=path.name,
-                                    error=f"Name '{rec.name}' already used by plugin '{other}' — rejected.")
+                                    error=f"Name '{rec.name}' already used by plugin '{other}' â€” rejected.")
 
         except Exception as e:
             rec = PluginRecord(name=path.stem, file=path.name,
@@ -179,7 +179,7 @@ def discover_plugins(plugins_dir: Path, core_tool_names: set[str],
             valid[rec.name] = rec
             logger(f"Plugin loaded: {rec.name} ({path.name})")
         else:
-            logger(f"Plugin rejected: {path.name} — {rec.error}")
+            logger(f"Plugin rejected: {path.name} â€” {rec.error}")
 
     registry = PluginRegistry(valid, logger)
     registry._all_records = all_records

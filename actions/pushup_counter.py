@@ -1,16 +1,16 @@
 """
-VISION Vision vision plugin — Pushup Counter (webcam vision).
+VISION plugin â€” Pushup Counter (webcam vision).
 
-Say "VISION Vision vision, count my pushups" (any language) — the HUD switches to the
-live camera, a 5-second countdown lets you get into position, then VISION Vision vision
+Say "VISION, count my pushups" (any language) â€” the HUD switches to the
+live camera, a 5-second countdown lets you get into position, then VISION
 counts your reps live on screen and finally delivers the result with
 playful, teasing motivational commentary in your language.
 
 Detection (two-tier):
-  • If `mediapipe` is installed (pip install mediapipe): elbow-angle
-    tracking — accurate from front or side view.
-  • Otherwise: face-motion tracking with OpenCV only (zero extra
-    dependencies) — place the camera on the floor in front of you so your
+  â€¢ If `mediapipe` is installed (pip install mediapipe): elbow-angle
+    tracking â€” accurate from front or side view.
+  â€¢ Otherwise: face-motion tracking with OpenCV only (zero extra
+    dependencies) â€” place the camera on the floor in front of you so your
     head moves toward/away from it with each rep.
 
 Session ends automatically: target reached, ~20 s without a rep, or the
@@ -34,11 +34,11 @@ PLUGIN = {
     "name": "pushup_counter",
     "description": (
         "Counts the user's pushups live through the WEBCAM. Use whenever the "
-        "user says they are about to do pushups and wants them counted — e.g. "
-        "'şınav çekeceğim say', 'count my pushups', 'pushup challenge'. "
-        "If the user mentions a goal ('20 şınav çekeceğim'), pass it as "
+        "user says they are about to do pushups and wants them counted â€” e.g. "
+        "'ÅŸÄ±nav Ã§ekeceÄŸim say', 'count my pushups', 'pushup challenge'. "
+        "If the user mentions a goal ('20 ÅŸÄ±nav Ã§ekeceÄŸim'), pass it as "
         "'target'. The tool runs the WHOLE workout and only returns when the "
-        "session ends (this can take a few minutes) — do not call other tools "
+        "session ends (this can take a few minutes) â€” do not call other tools "
         "meanwhile. When the result comes back, deliver it in the user's "
         "language with playful, lightly TEASING motivational commentary "
         "(e.g. for 10 reps: congratulate them for being 'a perfectly average "
@@ -65,11 +65,11 @@ _MAX_SESSION_SECONDS = 180
 _IDLE_END_SECONDS    = 20    # end after this long without a rep (once started)
 _IDLE_ABORT_SECONDS  = 40    # abort if NO rep ever happens
 _FPS                 = 20
-_CYAN   = (255, 190, 40)     # VISION Vision vision cyan-blue (BGR)
+_CYAN   = (255, 190, 40)     # VISION cyan-blue (BGR)
 _BRIGHT = (255, 235, 130)
 
 
-# ── config / camera (same pattern as calorie_counter) ───────────────────────
+# â”€â”€ config / camera (same pattern as calorie_counter) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 def _config() -> dict:
     try:
@@ -102,10 +102,10 @@ def _emit_frame(frame_sig, frame: np.ndarray) -> None:
         frame_sig.emit(buf.tobytes())
 
 
-# ── rep counting state machine ───────────────────────────────────────────────
+# â”€â”€ rep counting state machine â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 class _RepCounter:
-    """Counts full down→up cycles of a raw 'down-ness' signal (bigger =
+    """Counts full downâ†’up cycles of a raw 'down-ness' signal (bigger =
     lower). Tracks the signal's own min/max range (with slow decay) so it
     self-calibrates to any camera distance or body size."""
 
@@ -136,7 +136,7 @@ class _RepCounter:
         return False
 
 
-# ── detectors: return a 'down-ness' signal (bigger = lower), or None ────────
+# â”€â”€ detectors: return a 'down-ness' signal (bigger = lower), or None â”€â”€â”€â”€â”€â”€â”€â”€
 
 def _make_pose_detector():
     """MediaPipe elbow-angle tracking. Returns fn(frame)->float|None,
@@ -149,7 +149,7 @@ def _make_pose_detector():
         L = mp.solutions.pose.PoseLandmark
     except Exception:
         # mediapipe missing, or an incompatible version without the
-        # legacy solutions API — face tracking takes over either way
+        # legacy solutions API â€” face tracking takes over either way
         return None
 
     def _angle(a, b, c) -> float:
@@ -175,7 +175,7 @@ def _make_pose_detector():
                 best = (ang, vis)
         if best is None:
             return None
-        # straight arm (170°) -> 0.0 (up) … bent arm (60°) -> 1.0 (down)
+        # straight arm (170Â°) -> 0.0 (up) … bent arm (60Â°) -> 1.0 (down)
         return float(np.clip((170.0 - best[0]) / 110.0, 0.0, 1.0))
 
     return _signal
@@ -200,7 +200,7 @@ def _make_face_detector():
     return _signal
 
 
-# ── on-frame overlay (ASCII/digits only — cv2.putText can't render more) ────
+# â”€â”€ on-frame overlay (ASCII/digits only â€” cv2.putText can't render more) â”€â”€â”€â”€
 
 def _draw_overlay(frame, reps, target, state, flash_until, countdown=None):
     out = frame.copy()
@@ -223,7 +223,7 @@ def _draw_overlay(frame, reps, target, state, flash_until, countdown=None):
     return out
 
 
-# ── persistence (memory/long_term.json, additive — other keys preserved) ────
+# â”€â”€ persistence (memory/long_term.json, additive â€” other keys preserved) â”€â”€â”€â”€
 
 def _record_session(reps: int, seconds: float) -> int:
     """Append session, return today's total reps. Never raises."""
@@ -248,7 +248,7 @@ def _record_session(reps: int, seconds: float) -> int:
         return reps
 
 
-# ── entry point ──────────────────────────────────────────────────────────────
+# â”€â”€ entry point â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 def run(parameters: dict, player=None, session_memory=None) -> str:
     try:
@@ -275,7 +275,7 @@ def run(parameters: dict, player=None, session_memory=None) -> str:
 
     cap = _open_camera()
     if cap is None:
-        return ("I couldn't access the camera — it may be in use by another "
+        return ("I couldn't access the camera â€” it may be in use by another "
                 "feature or application.")
 
     counter = _RepCounter()
@@ -288,9 +288,9 @@ def run(parameters: dict, player=None, session_memory=None) -> str:
         if stream_sig:
             stream_sig.emit(True)
             view_open = True
-        _log(f"VISION Vision vision: Pushup session started — {mode}.")
+        _log(f"VISION: Pushup session started â€” {mode}.")
 
-        # Phase 1 — countdown so the user can get into position
+        # Phase 1 â€” countdown so the user can get into position
         t0 = time.time()
         while time.time() - t0 < _COUNTDOWN_SECONDS:
             ok, frm = cap.read()
@@ -301,7 +301,7 @@ def run(parameters: dict, player=None, session_memory=None) -> str:
                                           countdown=max(1, remaining)))
             time.sleep(1.0 / _FPS)
 
-        # Phase 2 — count
+        # Phase 2 â€” count
         started = time.time()
         last_rep_time = started
         while True:
@@ -329,7 +329,7 @@ def run(parameters: dict, player=None, session_memory=None) -> str:
                 last_rep_time = time.time()
                 flash_until = last_rep_time + 0.6
                 if counter.reps % 10 == 0 or (target and counter.reps == target):
-                    _log(f"VISION Vision vision: Pushup {counter.reps} 💪")
+                    _log(f"VISION: Pushup {counter.reps} ðŸ’ª")
             if frame_sig:
                 _emit_frame(frame_sig,
                             _draw_overlay(frm, counter.reps, target,
@@ -348,7 +348,7 @@ def run(parameters: dict, player=None, session_memory=None) -> str:
 
     if reps == 0:
         return ("The session ended without a single detected pushup "
-                f"({end_reason}). Tell the user — with gentle teasing — that "
+                f"({end_reason}). Tell the user â€” with gentle teasing â€” that "
                 "zero pushups were counted, and remind them the camera must "
                 "clearly see them (or their face, in face-tracking mode).")
 
@@ -358,7 +358,7 @@ def run(parameters: dict, player=None, session_memory=None) -> str:
     if player:
         try:
             player.show_content(
-                "💪 PUSHUP SESSION",
+                "ðŸ’ª PUSHUP SESSION",
                 (f"Reps: {reps}" + (f" / {target}" if target else "") + "\n"
                  f"Duration: {int(seconds)} s\n"
                  f"Pace: {pace:.1f} reps/min\n"
