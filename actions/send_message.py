@@ -502,6 +502,9 @@ def share_whatsapp_photo(
         if player:
             player.write_log(f"ERR: [WhatsApp] {msg}")
         return msg
+    print(f"[WhatsApp] Clipboard ready for '{chosen.name}': {copy_detail}")
+    if player:
+        player.write_log(f"SYS: [WhatsApp] Clipboard ready: {copy_detail}")
 
     if target:
         open_res = open_whatsapp_chat(target, player=player)
@@ -511,11 +514,12 @@ def share_whatsapp_photo(
         return f"Clipboard ready ({copy_detail}), but could not focus or open WhatsApp Desktop."
 
     try:
-        # Ensure WhatsApp Desktop settles in foreground before pasting
-        time.sleep(0.45)
+        # Ensure WhatsApp Desktop settles focus inside the message box before pasting
+        time.sleep(0.6)
         pyautogui.hotkey("ctrl", "v")
-        time.sleep(1.1)  # wait for WhatsApp image preview modal to render
-        pyautogui.press("enter")
+        time.sleep(1.5)  # wait for WhatsApp image preview modal to render
+        if confirm:
+            pyautogui.press("enter")
     except Exception as exc:
         msg = f"Copied '{chosen.name}' ({copy_detail}), but paste/send failed: {exc}"
         if player:

@@ -45,11 +45,21 @@ def main() -> int:
         except ValueError:
             pass
 
-    user32 = ctypes.windll.user32
-    kernel32 = ctypes.windll.kernel32
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
     events: list[tuple[str, int, int, int]] = []
 
     HOOKPROC = ctypes.WINFUNCTYPE(ctypes.c_ssize_t, ctypes.c_int, wintypes.WPARAM, wintypes.LPARAM)
+
+    # 64-bit safe Win32 prototypes
+    kernel32.GetModuleHandleW.argtypes = [wintypes.LPCWSTR]
+    kernel32.GetModuleHandleW.restype = wintypes.HMODULE
+    user32.SetWindowsHookExW.argtypes = [ctypes.c_int, HOOKPROC, wintypes.HINSTANCE, wintypes.DWORD]
+    user32.SetWindowsHookExW.restype = wintypes.HHOOK
+    user32.CallNextHookEx.argtypes = [wintypes.HHOOK, ctypes.c_int, wintypes.WPARAM, wintypes.LPARAM]
+    user32.CallNextHookEx.restype = ctypes.c_ssize_t
+    user32.UnhookWindowsHookEx.argtypes = [wintypes.HHOOK]
+    user32.UnhookWindowsHookEx.restype = wintypes.BOOL
 
     def _callback(nCode: int, wParam: int, lParam: int) -> int:
         if nCode >= 0:
@@ -65,9 +75,11 @@ def main() -> int:
         return int(user32.CallNextHookEx(None, nCode, wParam, lParam))
 
     hook_fn = HOOKPROC(_callback)
-    hook = user32.SetWindowsHookExW(WH_KEYBOARD_LL, hook_fn, kernel32.GetModuleHandleW(None), 0)
+    hmod = kernel32.GetModuleHandleW(None)
+    hook = user32.SetWindowsHookExW(WH_KEYBOARD_LL, hook_fn, hmod, 0)
     if not hook:
-        print("[PROBE] Failed to install WH_KEYBOARD_LL hook.")
+        err = ctypes.get_last_error()
+        print(f"[PROBE] Failed to install WH_KEYBOARD_LL hook (winerror={err}).")
         return 1
 
     print(f"[PROBE] Listening for {duration_s:.0f}s — press and release your physical Fn key now...")

@@ -90,6 +90,32 @@ def resolve_ai_app(app_name: str) -> Optional[str]:
     return None
 
 
+_CHAT_FILLER_WORDS = {
+    "chat",
+    "notebook",
+    "conversation",
+    "thread",
+    "the",
+    "my",
+    "சாட்",
+    "நோட்புக்",
+}
+
+
+def _normalize_chat_name(chat_name: str) -> str:
+    """Strip leading/trailing filler words (e.g. 'Vision chat' -> 'Vision', 'KNL chat' -> 'KNL')."""
+    raw = (chat_name or "").strip()
+    if not raw:
+        return ""
+    tokens = raw.split()
+    while tokens and tokens[0].strip(" ,.:;-'\"!?").lower() in _CHAT_FILLER_WORDS:
+        tokens.pop(0)
+    while tokens and tokens[-1].strip(" ,.:;-'\"!?").lower() in _CHAT_FILLER_WORDS:
+        tokens.pop()
+    cleaned = " ".join(tokens).strip()
+    return cleaned or raw
+
+
 def _log(msg: str, player=None) -> None:
     print(msg)
     if player is not None and hasattr(player, "write_log"):
@@ -170,14 +196,15 @@ def _navigate_gemini_sidebar(chat_name: str, player=None) -> str:
     pyautogui.press("enter")
     time.sleep(0.20)
     pyautogui.press("escape")
+    time.sleep(0.15)
+    pyautogui.press("enter")
     time.sleep(0.20)
     _log(
-        f"[ai_chat] Highlighted '{chat_name}' in Gemini via Ctrl+F (did not use Ctrl+Shift+O or prompt box).",
+        f"[ai_chat] Highlighted and opened '{chat_name}' in Gemini via Ctrl+F -> Escape -> Enter (no Ctrl+Shift+O).",
         player,
     )
     return (
-        f"Opened Gemini and highlighted '{chat_name}' in the page/sidebar using Find. "
-        "Press Enter to open it if it was not selected automatically."
+        f"Opened Gemini and jumped to '{chat_name}' in the sidebar/Notebooks using Find."
     )
 
 
@@ -194,7 +221,7 @@ def open_ai_chat(
     """
     params = parameters or {}
     raw_app = (app_name or params.get("app_name") or params.get("app") or "").strip()
-    raw_chat = (chat_name or params.get("chat_name") or params.get("chat") or "").strip()
+    raw_chat = _normalize_chat_name(chat_name or params.get("chat_name") or params.get("chat") or "")
 
     canonical = resolve_ai_app(raw_app)
     if canonical is None:
