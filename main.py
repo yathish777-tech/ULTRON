@@ -58,6 +58,7 @@ from actions.send_message      import send_message
 from actions.reminder          import reminder
 from actions.computer_settings import computer_settings
 from actions.screen_processor  import _capture_camera, _capture_screen
+from actions.screenshot        import screenshot_action
 from actions.youtube_video     import youtube_video
 from actions.desktop           import desktop_control
 from actions.browser_control   import browser_control
@@ -281,17 +282,39 @@ TOOL_DECLARATIONS = [
     {
         "name": "computer_settings",
         "description": (
-            "Controls the computer: volume, brightness, window management, keyboard shortcuts, "
-            "typing text on screen, closing apps, fullscreen, dark mode, WiFi, restart, shutdown, "
-            "scrolling, tab management, zoom, screenshots, lock screen, refresh/reload page. "
-            "Use for ANY single computer control command."
+            "Controls the computer: exact/relative volume (set_volume 0-100, adjust_volume delta, "
+            "mute, unmute), exact/relative screen brightness (set_brightness 0-100, adjust_brightness delta), "
+            "system_audio_brightness_status, window management, keyboard shortcuts, typing text, "
+            "closing apps, fullscreen, dark mode, WiFi, restart, shutdown, scrolling, tabs, zoom, "
+            "lock screen, refresh/reload page. Supports English and Tamil voice commands."
         ),
         "parameters": {
             "type": "OBJECT",
             "properties": {
-                "action":      {"type": "STRING", "description": "The action to perform"},
-                "description": {"type": "STRING", "description": "Natural language description of what to do"},
-                "value":       {"type": "STRING", "description": "Optional value: volume level, text to type, etc."}
+                "action":      {"type": "STRING", "description": "Action name, e.g. set_volume | adjust_volume | mute | unmute | set_brightness | adjust_brightness | system_audio_brightness_status | screenshot | dark_mode | toggle_wifi"},
+                "description": {"type": "STRING", "description": "Natural language description in English or Tamil"},
+                "value":       {"type": "STRING", "description": "Optional value: volume/brightness level 0-100, signed delta like +15/-10, text to type, etc."}
+            },
+            "required": []
+        }
+    },
+    {
+        "name": "capture_screenshot",
+        "description": (
+            "Takes a timestamped PNG screenshot and saves it to the user's Screenshots folder "
+            "(fullscreen, specific monitor, or pixel region). Use this when the user asks to "
+            "take/save a screenshot rather than screen_process."
+        ),
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "mode":     {"type": "STRING",  "description": "fullscreen | monitor | region (default: fullscreen)"},
+                "monitor":  {"type": "INTEGER", "description": "1-based monitor index for monitor mode (or 0 for all monitors combined)"},
+                "x":        {"type": "INTEGER", "description": "Left X coordinate for region mode"},
+                "y":        {"type": "INTEGER", "description": "Top Y coordinate for region mode"},
+                "width":    {"type": "INTEGER", "description": "Width in pixels for region mode"},
+                "height":   {"type": "INTEGER", "description": "Height in pixels for region mode"},
+                "filename": {"type": "STRING",  "description": "Optional PNG filename"},
             },
             "required": []
         }
@@ -1019,6 +1042,10 @@ class VISIONLive:
             elif name == "computer_settings":
                 r = await loop.run_in_executor(None, lambda: computer_settings(parameters=args, response=None, player=self.ui))
                 result = r or "Done."
+
+            elif name == "capture_screenshot":
+                r = await loop.run_in_executor(None, lambda: screenshot_action(parameters=args, response=None, player=self.ui))
+                result = r or "Screenshot saved."
 
             elif name == "desktop_control":
                 r = await loop.run_in_executor(None, lambda: desktop_control(parameters=args, player=self.ui))
