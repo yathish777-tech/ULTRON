@@ -53,8 +53,14 @@ from memory.memory_manager import (
 from actions.file_processor import file_processor
 from actions.flight_finder     import flight_finder
 from actions.open_app          import open_app
+from actions.ai_chat_opener    import open_ai_chat
 from actions.weather_report    import weather_action
-from actions.send_message      import send_message
+from actions.send_message      import (
+    open_whatsapp_chat,
+    send_message,
+    share_whatsapp_link,
+    share_whatsapp_photo,
+)
 from actions.reminder          import reminder
 from actions.computer_settings import computer_settings
 from actions.screen_processor  import _capture_camera, _capture_screen
@@ -74,8 +80,14 @@ from actions.background_monitor import (
     add_monitor, remove_monitor, list_monitors, check_all as monitor_check_all,
 )
 from actions.web_search        import _news as _fetch_news_sync
-from memory.config_manager     import get_allowed_languages, get_brief_enabled, get_wake_enabled
+from memory.config_manager     import (
+    get_allowed_languages,
+    get_brief_enabled,
+    get_ptt_global_hotkey,
+    get_wake_enabled,
+)
 from core.plugin_loader        import discover_plugins
+from core.hotkeys              import GlobalPTTHotkey
 from core.wake_word            import LocalWakeEngine, WakeWordController
 from core.autostart            import SingleInstanceLock, focus_existing_window
 
@@ -236,6 +248,68 @@ TOOL_DECLARATIONS = [
                 "platform":     {"type": "STRING", "description": "Platform: WhatsApp, Telegram, etc."}
             },
             "required": ["receiver", "message_text", "platform"]
+        }
+    },
+    {
+        "name": "open_ai_chat",
+        "description": (
+            "Opens or focuses Gemini, ChatGPT, or Claude and optionally searches/jumps to a specific chat. "
+            "Use for English or Tamil requests like 'Open my Python chat in ChatGPT', 'Open Gemini', "
+            "or 'ஜெமினியில் என் சேட் ஓபன் பண்ணு'."
+        ),
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "app_name":  {"type": "STRING", "description": "AI app: gemini, chatgpt, or claude"},
+                "chat_name": {"type": "STRING", "description": "Optional conversation/chat title to search in the sidebar"}
+            },
+            "required": ["app_name"]
+        }
+    },
+    {
+        "name": "whatsapp_open_chat",
+        "description": (
+            "Opens a WhatsApp chat with a contact or group WITHOUT typing or sending any message. "
+            "Use for 'Open Rahul's chat on WhatsApp' or 'வாட்ஸ்அப்பில் ராகுல் சாட் ஓபன் பண்ணு'."
+        ),
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "receiver": {"type": "STRING", "description": "Contact or group name to open"}
+            },
+            "required": ["receiver"]
+        }
+    },
+    {
+        "name": "whatsapp_share_link",
+        "description": (
+            "Shares a link/URL on WhatsApp. ALWAYS ask for user confirmation before setting confirm=true."
+        ),
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "url":      {"type": "STRING", "description": "Link/URL to share"},
+                "receiver": {"type": "STRING", "description": "Optional contact or group name"},
+                "confirm":  {"type": "BOOLEAN", "description": "True only after explicit user confirmation"}
+            },
+            "required": ["url"]
+        }
+    },
+    {
+        "name": "whatsapp_share_photo",
+        "description": (
+            "Shares a local image file or the latest screenshot on WhatsApp. "
+            "ALWAYS ask for user confirmation before setting confirm=true."
+        ),
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "receiver":              {"type": "STRING", "description": "Optional contact or group name"},
+                "image_path":            {"type": "STRING", "description": "Optional local path to image file"},
+                "use_latest_screenshot": {"type": "BOOLEAN", "description": "True to share the most recent screenshot"},
+                "confirm":               {"type": "BOOLEAN", "description": "True only after explicit user confirmation"}
+            },
+            "required": []
         }
     },
     {
@@ -681,6 +755,15 @@ class VISIONLive:
             on_log=self._on_wake_log,
         )
         self._local_wake = LocalWakeEngine(self._wake)
+        self._global_ptt = GlobalPTTHotkey(
+            hotkey=get_ptt_global_hotkey(),
+            on_press=self.ui.trigger_ptt_press,
+            on_release=self.ui.trigger_ptt_release,
+            logger=lambda msg: (print(msg), self.ui.write_log(f"SYS: {msg}")),
+        )
+        if hasattr(self.ui, "set_global_ptt_hint"):
+            self.ui.set_global_ptt_hint(self._global_ptt.display)
+        self._global_ptt.start()
         self._turn_done_event: asyncio.Event | None = None
         self._dashboard     = None
         self._briefing_sent    = False          # morning briefing fires once per process
@@ -1015,6 +1098,53 @@ class VISIONLive:
             elif name == "send_message":
                 r = await loop.run_in_executor(None, lambda: send_message(parameters=args, response=None, player=self.ui, session_memory=None))
                 result = r or f"Message sent to {args.get('receiver')}."
+
+            elif name == "open_ai_chat":
+                r = await loop.run_in_executor(
+                    None,
+                    lambda: open_ai_chat(
+                        app_name=str(args.get("app_name", "")),
+                        chat_name=str(args.get("chat_name", "")),
+                        parameters=args,
+                        player=self.ui,
+                    ),
+                )
+                result = r or "Done."
+
+            elif name == "whatsapp_open_chat":
+                r = await loop.run_in_executor(
+                    None,
+                    lambda: open_whatsapp_chat(
+                        receiver=str(args.get("receiver", "")),
+                        player=self.ui,
+                    ),
+                )
+                result = r or "Opened WhatsApp chat."
+
+            elif name == "whatsapp_share_link":
+                r = await loop.run_in_executor(
+                    None,
+                    lambda: share_whatsapp_link(
+                        url=str(args.get("url", "")),
+                        receiver=str(args.get("receiver", "")),
+                        confirm=bool(args.get("confirm", False)),
+                        player=self.ui,
+                    ),
+                )
+                result = r or "Done."
+
+            elif name == "whatsapp_share_photo":
+                r = await loop.run_in_executor(
+                    None,
+                    lambda: share_whatsapp_photo(
+                        receiver=str(args.get("receiver", "")),
+                        image_path=str(args.get("image_path", "")),
+                        use_latest_screenshot=bool(args.get("use_latest_screenshot", False)),
+                        confirm=bool(args.get("confirm", False)),
+                        player=self.ui,
+                    ),
+                )
+                result = r or "Done."
 
             elif name == "reminder":
                 r = await loop.run_in_executor(None, lambda: reminder(parameters=args, response=None, player=self.ui))
@@ -1944,6 +2074,8 @@ def main(argv: list[str] | None = None):
                 asyncio.run(VISION.run())
             except KeyboardInterrupt:
                 print("\n[VISION] Shutting down...")
+            finally:
+                VISION._global_ptt.stop()
 
         threading.Thread(target=runner, daemon=True).start()
         ui.root.mainloop()

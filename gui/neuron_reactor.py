@@ -207,15 +207,16 @@ class NeuronReactorWidget(QWidget):
     def _build_synaptic_wings(
         self,
     ) -> list[tuple[list[tuple[float, float]], list[tuple[int, int]]]]:
-        """Build deterministic left/right radiating neural filament graphs in normalized offsets."""
+        """Build dense deterministic left/right radiating neural filament graphs in normalized offsets."""
         rng = random.Random(77)
         wings: list[tuple[list[tuple[float, float]], list[tuple[int, int]]]] = []
         for side in (-1.0, 1.0):
-            # 3 columns fanning outward from sphere edge: inner (x≈0.39), mid (x≈0.60), outer (x≈0.82)
+            # 4 layered columns fanning outward from sphere edge toward canvas margins
             col_specs = [
-                (0.39, 5, (-0.30, 0.30)),
-                (0.58, 4, (-0.38, 0.38)),
-                (0.80, 3, (-0.28, 0.28)),
+                (0.37, 7, (-0.34, 0.34)),
+                (0.53, 6, (-0.42, 0.42)),
+                (0.70, 5, (-0.38, 0.38)),
+                (0.86, 4, (-0.28, 0.28)),
             ]
             nodes: list[tuple[float, float]] = []
             col_ranges: list[tuple[int, int]] = []
@@ -223,8 +224,8 @@ class NeuronReactorWidget(QWidget):
                 start = len(nodes)
                 for i in range(count):
                     t_frac = i / max(1, count - 1)
-                    ny = y_lo + (y_hi - y_lo) * t_frac + rng.uniform(-0.04, 0.04)
-                    nx = side * (base_x + rng.uniform(-0.03, 0.03))
+                    ny = y_lo + (y_hi - y_lo) * t_frac + rng.uniform(-0.035, 0.035)
+                    nx = side * (base_x + rng.uniform(-0.025, 0.025))
                     nodes.append((nx, ny))
                 col_ranges.append((start, len(nodes)))
 
@@ -234,8 +235,13 @@ class NeuronReactorWidget(QWidget):
                 s1, e1 = col_ranges[c_idx + 1]
                 for i in range(s0, e0):
                     for j in range(s1, e1):
-                        if abs(nodes[i][1] - nodes[j][1]) < 0.28:
+                        if abs(nodes[i][1] - nodes[j][1]) < 0.24:
                             edges.append((i, j))
+            # Subtle intra-column vertical links for neural lattice richness
+            for s, e in col_ranges[:2]:
+                for i in range(s, e - 1):
+                    if rng.random() < 0.45:
+                        edges.append((i, i + 1))
             wings.append((nodes, edges))
         return wings
 
@@ -251,27 +257,30 @@ class NeuronReactorWidget(QWidget):
         sec_col: str,
         hud_state: str,
     ) -> None:
-        """Draw crisp, subtle radiating synaptic filaments fanning out from the neural sphere."""
-        if w < fw * 1.18:
+        """Draw crisp amber/gold radiating synaptic filaments fanning out from the neural sphere."""
+        if w < fw * 1.15:
             return
-        span_x = min(w * 0.48, fw * 0.88)
-        span_y = min(h * 0.84, fw * 0.88)
-        line_alpha = 22 if hud_state == "MUTED" else int(48 + self._rms_smooth * 38)
-        node_alpha = 0.28 if hud_state == "MUTED" else min(0.85, 0.52 + self._rms_smooth * 0.30)
-        spr = self._get_glow_sprite(core_col, 12)
+        span_x = min(w * 0.49, fw * 0.92)
+        span_y = min(h * 0.86, fw * 0.92)
+        line_alpha = 26 if hud_state == "MUTED" else int(62 + self._rms_smooth * 46)
+        node_alpha = 0.30 if hud_state == "MUTED" else min(0.95, 0.62 + self._rms_smooth * 0.32)
+        spr_main = self._get_glow_sprite(core_col, 14)
+        spr_hot = self._get_glow_sprite(self._theme["WHITE"], 10)
 
         for nodes, edges in self._syn_wings:
             pts = [QPointF(cx + nx * span_x, cy + ny * span_y) for nx, ny in nodes]
             for e_idx, (i, j) in enumerate(edges):
-                pulse = 0.55 + 0.45 * math.sin(self._tick * 0.06 + e_idx * 0.7)
+                pulse = 0.50 + 0.50 * math.sin(self._tick * 0.065 + e_idx * 0.6)
                 a = int(line_alpha * pulse)
-                p.setPen(QPen(qcol(core_col if e_idx % 3 == 0 else sec_col, a), 0.9))
+                p.setPen(QPen(qcol(core_col if e_idx % 3 != 2 else sec_col, a), 1.0 if e_idx % 5 == 0 else 0.85))
                 p.drawLine(pts[i], pts[j])
 
             for n_idx, pt in enumerate(pts):
-                pulse = 0.6 + 0.4 * math.sin(self._tick * 0.08 + n_idx * 0.9)
+                pulse = 0.55 + 0.45 * math.sin(self._tick * 0.085 + n_idx * 0.8)
                 p.setOpacity(node_alpha * pulse)
-                p.drawPixmap(int(pt.x() - 6), int(pt.y() - 6), spr)
+                p.drawPixmap(int(pt.x() - 7), int(pt.y() - 7), spr_main)
+                if n_idx % 3 == 0:
+                    p.drawPixmap(int(pt.x() - 5), int(pt.y() - 5), spr_hot)
         p.setOpacity(1.0)
 
     def _get_glow_sprite(self, hex_color: str, size_px: int = 18) -> QPixmap:

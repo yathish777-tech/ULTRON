@@ -264,3 +264,196 @@ def send_message(
         player.write_log(f"[msg] {result}")
 
     return result
+
+
+def _focus_or_open_whatsapp(player=None) -> bool:
+    """Focus an already-open WhatsApp window first, otherwise launch WhatsApp Desktop."""
+    try:
+        from actions.open_app import focus_existing_app_window, open_app
+
+        if focus_existing_app_window("whatsapp"):
+            print("[WhatsApp] Focused existing WhatsApp window.")
+            if player:
+                player.write_log("SYS: [WhatsApp] Focused existing WhatsApp window.")
+            time.sleep(0.35)
+            return True
+        open_app(parameters={"app_name": "WhatsApp"}, player=player)
+        time.sleep(1.5)
+        return True
+    except Exception:
+        return _open_app("WhatsApp")
+
+
+def _get_latest_screenshot_path() -> Path | None:
+    """Return the most recently modified image from the configured screenshot directory."""
+    try:
+        from actions.screenshot import resolve_screenshot_dir
+
+        shot_dir = resolve_screenshot_dir()
+    except Exception:
+        shot_dir = Path(r"C:\Users\YATHISH\OneDrive\Pictures\Screenshots")
+
+    if not shot_dir.is_dir():
+        return None
+    exts = {".png", ".jpg", ".jpeg", ".bmp", ".webp"}
+    images = [p for p in shot_dir.iterdir() if p.is_file() and p.suffix.lower() in exts]
+    if not images:
+        return None
+    return max(images, key=lambda p: p.stat().st_mtime)
+
+
+def _copy_image_to_clipboard(image_path: Path) -> bool:
+    """Copy a local image file to the Windows clipboard via PowerShell System.Windows.Forms."""
+    if _get_os() != "windows":
+        return False
+    safe_path = str(image_path).replace("'", "''")
+    ps_cmd = (
+        "Add-Type -AssemblyName System.Windows.Forms; "
+        "Add-Type -AssemblyName System.Drawing; "
+        f"$img = [System.Drawing.Image]::FromFile('{safe_path}'); "
+        "[System.Windows.Forms.Clipboard]::SetImage($img); "
+        "$img.Dispose()"
+    )
+    try:
+        res = subprocess.run(
+            ["powershell", "-NoProfile", "-Command", ps_cmd],
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        return res.returncode == 0
+    except Exception:
+        return False
+
+
+def open_whatsapp_chat(receiver: str, player=None) -> str:
+    """
+    Open a specific WhatsApp chat (contact or group) and STOP without typing or sending any message.
+    """
+    target = (receiver or "").strip()
+    if not target:
+        return "Please specify which WhatsApp chat to open."
+
+    if not _PYAUTOGUI:
+        return "PyAutoGUI is not installed — cannot open the WhatsApp chat automatically."
+
+    if not _focus_or_open_whatsapp(player=player):
+        return "Could not open WhatsApp."
+
+    try:
+        _search_in_app(target)
+        time.sleep(0.6)
+        pyautogui.press("down")
+        time.sleep(0.2)
+        pyautogui.press("enter")
+        time.sleep(0.35)
+        msg = f"Opened WhatsApp chat with {target}. No message was sent."
+        print(f"[WhatsApp] {msg}")
+        if player:
+            player.write_log(f"SYS: [WhatsApp] {msg}")
+        return msg
+    except Exception as e:
+        return f"Could not open WhatsApp chat with {target}: {e}"
+
+
+def share_whatsapp_link(
+    url: str,
+    receiver: str = "",
+    confirm: bool = False,
+    player=None,
+) -> str:
+    """
+    Share a link/URL on WhatsApp. Requires explicit `confirm=True` before sending.
+    """
+    import urllib.parse
+    import webbrowser
+
+    clean_url = (url or "").strip()
+    target = (receiver or "").strip()
+    if not clean_url:
+        return "Please provide a link/URL to share on WhatsApp."
+
+    if not confirm:
+        dest = f" to {target}" if target else ""
+        return (
+            f"Confirmation required before sharing link{dest} on WhatsApp: {clean_url}. "
+            "Please confirm if you want me to send it."
+        )
+
+    if target:
+        if not _PYAUTOGUI:
+            return "PyAutoGUI is not installed — cannot send the link directly."
+        open_res = open_whatsapp_chat(target, player=player)
+        if not open_res.startswith("Opened WhatsApp chat"):
+            return open_res
+        _paste_text(clean_url)
+        time.sleep(0.25)
+        pyautogui.press("enter")
+        msg = f"Shared link with {target} on WhatsApp."
+        if player:
+            player.write_log(f"SYS: [WhatsApp] {msg}")
+        return msg
+
+    encoded = urllib.parse.quote(clean_url, safe="")
+    deep_link = f"whatsapp://send?text={encoded}"
+    try:
+        webbrowser.open(deep_link)
+        msg = f"Opened WhatsApp link draft for {clean_url}."
+        if player:
+            player.write_log(f"SYS: [WhatsApp] {msg}")
+        return msg
+    except Exception as e:
+        return f"Could not open WhatsApp share link: {e}"
+
+
+def share_whatsapp_photo(
+    receiver: str = "",
+    image_path: str = "",
+    use_latest_screenshot: bool = False,
+    confirm: bool = False,
+    player=None,
+) -> str:
+    """
+    Share a local photo or latest screenshot on WhatsApp. Requires `confirm=True` before sending.
+    """
+    target = (receiver or "").strip()
+    chosen: Path | None = None
+
+    if use_latest_screenshot or not (image_path or "").strip():
+        chosen = _get_latest_screenshot_path()
+    else:
+        cand = Path(image_path.strip()).expanduser()
+        if cand.is_file():
+            chosen = cand
+
+    if chosen is None or not chosen.is_file():
+        return "No image file or screenshot found to share on WhatsApp."
+
+    if not confirm:
+        dest = f" to {target}" if target else ""
+        return (
+            f"Confirmation required before sending photo '{chosen.name}'{dest} on WhatsApp. "
+            "Please confirm if you want me to send it."
+        )
+
+    if not _PYAUTOGUI:
+        return "PyAutoGUI is not installed — cannot attach the photo on WhatsApp."
+
+    if not _copy_image_to_clipboard(chosen):
+        return f"Could not copy '{chosen.name}' to the clipboard."
+
+    if target:
+        open_res = open_whatsapp_chat(target, player=player)
+        if not open_res.startswith("Opened WhatsApp chat"):
+            return open_res
+    elif not _focus_or_open_whatsapp(player=player):
+        return "Could not open WhatsApp."
+
+    time.sleep(0.35)
+    pyautogui.hotkey("ctrl", "v")
+    time.sleep(0.9)
+    pyautogui.press("enter")
+    msg = f"Shared photo '{chosen.name}'" + (f" with {target}" if target else "") + " on WhatsApp."
+    if player:
+        player.write_log(f"SYS: [WhatsApp] {msg}")
+    return msg

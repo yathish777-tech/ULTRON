@@ -3340,9 +3340,16 @@ class MainWindow(QMainWindow):
 
     def _on_ptt_sig(self, active: bool) -> None:
         if active:
-            self._begin_ptt(source="signal")
+            self._begin_ptt(source="global")
         else:
-            self._end_ptt(force=True)
+            self._end_ptt(source="global")
+
+    def set_global_ptt_hint(self, binding_display: str) -> None:
+        """Show the active global PTT hotkey in the V · PTT button tooltip."""
+        if hasattr(self, "_ptt_btn") and binding_display:
+            self._ptt_btn.setToolTip(
+                f"Hold 'V', mouse, or global [{binding_display}] anywhere (even minimized)"
+            )
 
     def _begin_ptt(self, source: str = "key") -> bool:
         was_speaking = (self._raw_state.strip().upper() == "SPEAKING") or self.hud.speaking
@@ -3754,3 +3761,15 @@ class VISIONUI:
     def set_audio_level(self, rms: float) -> None:
         """Thread-safe audio RMS update (0.0..1.0) for the reactor and waveform bar."""
         self._win.set_audio_level(rms)
+
+    def trigger_ptt_press(self) -> None:
+        """Thread-safe: begin Push-to-Talk (e.g., from global minimized hotkey)."""
+        self._win._ptt_sig.emit(True)
+
+    def trigger_ptt_release(self) -> None:
+        """Thread-safe: release Push-to-Talk with tail grace."""
+        self._win._ptt_sig.emit(False)
+
+    def set_global_ptt_hint(self, binding_display: str) -> None:
+        """Display the active global PTT hotkey binding in the HUD tooltip."""
+        self._win.set_global_ptt_hint(binding_display)
