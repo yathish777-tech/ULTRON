@@ -29,7 +29,9 @@ if _platform.system() == "Windows":
 
 # â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
+import argparse
 import asyncio
+import os
 import re
 import threading
 import time
@@ -74,6 +76,7 @@ from actions.web_search        import _news as _fetch_news_sync
 from memory.config_manager     import get_allowed_languages, get_brief_enabled, get_wake_enabled
 from core.plugin_loader        import discover_plugins
 from core.wake_word            import LocalWakeEngine, WakeWordController
+from core.autostart            import SingleInstanceLock, focus_existing_window
 
 def get_base_dir():
     if getattr(sys, "frozen", False):
@@ -1836,19 +1839,42 @@ class VISIONLive:
             print(f"[VISION] Reconnecting in {delay}s...")
             await asyncio.sleep(delay)
 
-def main():
-    ui = VISIONUI("face.png")
+def main(argv: list[str] | None = None):
+    parser = argparse.ArgumentParser(add_help=False)
+    parser.add_argument("--autostart", action="store_true", help="Launched automatically on login")
+    args, _ = parser.parse_known_args(argv)
 
-    def runner():
-        ui.wait_for_api_key()
-        VISION = VISIONLive(ui)
-        try:
-            asyncio.run(VISION.run())
-        except KeyboardInterrupt:
-            print("\nðŸ”´ Shutting down...")
+    try:
+        if BASE_DIR.is_dir():
+            os.chdir(BASE_DIR)
+    except Exception:
+        pass
 
-    threading.Thread(target=runner, daemon=True).start()
-    ui.root.mainloop()
+    instance_lock = SingleInstanceLock()
+    if not instance_lock.acquire():
+        pid_info = f" (pid={instance_lock.existing_pid})" if instance_lock.existing_pid else ""
+        print(f"[AUTOSTART] Another VISION instance is already running{pid_info}")
+        focus_existing_window("VISION")
+        return
+
+    try:
+        ui = VISIONUI("face.png")
+        if args.autostart:
+            print("[AUTOSTART] Launched via login auto-start")
+            ui.write_log("SYS: [AUTOSTART] Launched via login auto-start.")
+
+        def runner():
+            ui.wait_for_api_key()
+            VISION = VISIONLive(ui)
+            try:
+                asyncio.run(VISION.run())
+            except KeyboardInterrupt:
+                print("\n[VISION] Shutting down...")
+
+        threading.Thread(target=runner, daemon=True).start()
+        ui.root.mainloop()
+    finally:
+        instance_lock.release()
 
 if __name__ == "__main__":
     main()

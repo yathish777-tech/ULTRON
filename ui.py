@@ -2717,95 +2717,39 @@ class MainWindow(QMainWindow):
         self._remote_overlay = ov
         self._log.append_log(f"SYS: Remote key generated — manual: {manual or url}")
 
-    # ── Auto-start helpers (preserved unchanged) ──────────────────────────────────
+    # ── Auto-start helpers (routed through core/autostart.py) ───────────────────
 
     def _check_autostart(self) -> bool:
         try:
-            if _OS == "Windows":
-                import winreg
+            from core.autostart import is_autostart_enabled
 
-                key = winreg.OpenKey(
-                    winreg.HKEY_CURRENT_USER,
-                    r"Software\Microsoft\Windows\CurrentVersion\Run",
-                    0,
-                    winreg.KEY_READ,
-                )
-                try:
-                    winreg.QueryValueEx(key, "VISION_AI")
-                    return True
-                except FileNotFoundError:
-                    return False
-                finally:
-                    winreg.CloseKey(key)
-            if _OS == "Darwin":
-                return (
-                    Path.home() / "Library" / "LaunchAgents" / "com.VISION.assistant.plist"
-                ).exists()
-            return (Path.home() / ".config" / "autostart" / "VISION.desktop").exists()
+            return is_autostart_enabled()
         except Exception:
             return False
 
     def _toggle_autostart(self) -> None:
-        currently_on = self._check_autostart()
-        try:
-            script = str(Path(__file__).resolve().parent / "main.py")
-            if _OS == "Windows":
-                import winreg
+        from core.autostart import disable_autostart, enable_autostart, is_autostart_enabled
 
-                reg = winreg.OpenKey(
-                    winreg.HKEY_CURRENT_USER,
-                    r"Software\Microsoft\Windows\CurrentVersion\Run",
-                    0,
-                    winreg.KEY_ALL_ACCESS,
-                )
-                if currently_on:
-                    winreg.DeleteValue(reg, "VISION_AI")
-                else:
-                    pythonw = Path(sys.executable).parent / "pythonw.exe"
-                    exe = str(pythonw if pythonw.exists() else sys.executable)
-                    winreg.SetValueEx(reg, "VISION_AI", 0, winreg.REG_SZ, f'"{exe}" "{script}"')
-                winreg.CloseKey(reg)
-            elif _OS == "Darwin":
-                plist_dir = Path.home() / "Library" / "LaunchAgents"
-                plist_dir.mkdir(parents=True, exist_ok=True)
-                plist = plist_dir / "com.VISION.assistant.plist"
-                if currently_on:
-                    plist.unlink(missing_ok=True)
-                else:
-                    plist.write_text(
-                        '<?xml version="1.0" encoding="UTF-8"?>\n'
-                        '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" '
-                        '"http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n'
-                        '<plist version="1.0"><dict>\n'
-                        '  <key>Label</key><string>com.VISION.assistant</string>\n'
-                        '  <key>ProgramArguments</key><array>\n'
-                        f'    <string>{sys.executable}</string>\n'
-                        f'    <string>{script}</string>\n'
-                        '  </array>\n'
-                        '  <key>RunAtLoad</key><true/>\n'
-                        '</dict></plist>\n'
-                    )
+        currently_on = is_autostart_enabled()
+        try:
+            if currently_on:
+                ok, msg = disable_autostart()
             else:
-                desk_dir = Path.home() / ".config" / "autostart"
-                desk_dir.mkdir(parents=True, exist_ok=True)
-                desk = desk_dir / "VISION.desktop"
-                if currently_on:
-                    desk.unlink(missing_ok=True)
-                else:
-                    desk.write_text(
-                        "[Desktop Entry]\n"
-                        f"Name={self._assistant_name}\n"
-                        f"Exec={sys.executable} {script}\n"
-                        "Type=Application\nTerminal=false\n"
-                        "X-GNOME-Autostart-enabled=true\n"
-                    )
-            enabled = not currently_on
+                ok, msg = enable_autostart(assistant_name=self._assistant_name)
+            enabled = is_autostart_enabled()
             self._update_autostart_btn(enabled)
-            self._log.append_log(f"SYS: Auto-start {'enabled' if enabled else 'disabled'}.")
+            self._log.append_log(f"SYS: {msg}" if ok else f"ERR: {msg}")
         except Exception as e:
             self._log.append_log(f"ERR: Auto-start failed — {e}")
 
     def _update_autostart_btn(self, enabled: bool) -> None:
+        tip = "Toggle Login Auto-Start"
+        try:
+            from core.autostart import get_autostart_status
+
+            tip = get_autostart_status().get("message") or tip
+        except Exception:
+            pass
         if hasattr(self, "_autostart_btn"):
             if enabled:
                 self._autostart_btn.setText("⟳  AUTO-START: ON")
@@ -2817,6 +2761,7 @@ class MainWindow(QMainWindow):
                 self._autostart_btn.setStyleSheet(
                     build_button_stylesheet(_ACTIVE_THEME, "ghost", radius=4, align="left", padding="0 8px")
                 )
+            self._autostart_btn.setToolTip(tip)
         if hasattr(self, "_util_autostart_btn"):
             self._util_autostart_btn.setText("⟳ Auto: ON" if enabled else "⟳ Auto: OFF")
             self._util_autostart_btn.setStyleSheet(
@@ -2827,6 +2772,7 @@ class MainWindow(QMainWindow):
                     padding="0 7px",
                 )
             )
+            self._util_autostart_btn.setToolTip(tip)
 
     def _toggle_brief(self) -> None:
         from memory.config_manager import get_brief_enabled, save_brief_enabled
