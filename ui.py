@@ -1493,6 +1493,7 @@ class MainWindow(QMainWindow):
     _ptt_sig = pyqtSignal(bool)               # thread-safe PTT start/stop signal
     _ptt_tail_sig = pyqtSignal(dict)          # thread-safe tail transition signal
     _ptt_complete_sig = pyqtSignal(object, str)  # (prior_muted, prior_state) after tail drain
+    _wake_flash_sig = pyqtSignal()            # thread-safe [ WAKE ] badge pulse signal
     _content_sig = pyqtSignal(str, str)       # (title, text) — thread-safe content display
     _reconfig_sig = pyqtSignal()              # trigger setup overlay from any thread
     _camera_sig = pyqtSignal(bytes)           # show camera frame preview (small overlay)
@@ -1538,10 +1539,12 @@ class MainWindow(QMainWindow):
         self.on_ptt_finalize = None
         self.on_ptt_end = None
         self.on_wake_suppress = None
+        self.on_wake_toggle = None
         self.get_plugins = None
         self._muted = False
         self._raw_state = "STANDBY"
         self._ptt_active = False
+        self._wake_enabled = False
         self._ptt = PTTController(
             release_tail_ms=300,
             on_barge_in=self._do_interrupt,
@@ -1650,9 +1653,15 @@ class MainWindow(QMainWindow):
         # Quick-access drawer (toggled from header ⚙) + Bottom utility bar sync
         self._quick_drawer = self._build_quick_drawer()
         self._update_autostart_btn(self._check_autostart())
-        from memory.config_manager import get_brief_enabled as _gbe
+        from memory.config_manager import get_brief_enabled as _gbe, get_wake_enabled as _gwe
 
         self._update_brief_btn(_gbe())
+        self._wake_enabled = _gwe()
+        self._update_wake_btn(self._wake_enabled)
+
+        self._wake_flash_tmr = QTimer(self)
+        self._wake_flash_tmr.setSingleShot(True)
+        self._wake_flash_tmr.timeout.connect(self._on_wake_flash_timeout)
 
         self._clock_tmr = QTimer(self)
         self._clock_tmr.timeout.connect(self._tick_clock)
@@ -1670,6 +1679,7 @@ class MainWindow(QMainWindow):
         self._ptt_sig.connect(self._on_ptt_sig)
         self._ptt_tail_sig.connect(self._on_ptt_tail_ui)
         self._ptt_complete_sig.connect(self._on_ptt_complete_ui)
+        self._wake_flash_sig.connect(self._on_wake_flash_ui)
         self._content_sig.connect(self._show_content)
         self._reconfig_sig.connect(self._show_setup)
         self._camera_sig.connect(self._show_camera_frame)
@@ -1756,6 +1766,8 @@ class MainWindow(QMainWindow):
 
     def closeEvent(self, event) -> None:
         self._force_end_ptt()
+        if hasattr(self, "_wake_flash_tmr"):
+            self._wake_flash_tmr.stop()
         app_inst = QApplication.instance()
         if app_inst is not None:
             try:
@@ -2633,7 +2645,7 @@ class MainWindow(QMainWindow):
         self._util_brief_btn = _ubtn("☀ Brief", "Toggle Morning Briefing", self._toggle_brief)
         self._util_autostart_btn = _ubtn("⟳ Auto", "Toggle OS Auto-Start", self._toggle_autostart)
         _ubtn("⊞ Shortcut", "Create Desktop Shortcut", self._create_desktop_shortcut)
-        _ubtn("🎙 Wake", "Hey VISION wake word — planned for Step 3", enabled=False)
+        self._util_wake_btn = _ubtn("🎙 Wake: OFF", "Toggle 'Hey VISION' / 'Hi VISION' wake word", self._toggle_wake, enabled=True)
         _ubtn("⛶", "Toggle Fullscreen [F11]", self._toggle_fullscreen)
         _ubtn("—", "Minimize Window", self.showMinimized)
 
@@ -2845,6 +2857,48 @@ class MainWindow(QMainWindow):
                     padding="0 7px",
                 )
             )
+
+    def _toggle_wake(self) -> None:
+        from memory.config_manager import save_wake_enabled
+
+        new_val = not self._wake_enabled
+        self._wake_enabled = new_val
+        save_wake_enabled(new_val)
+        self._update_wake_btn(new_val)
+        self._log.append_log(f"SYS: [WAKE] WAKE_ENABLED={new_val}")
+        if self.on_wake_toggle:
+            try:
+                self.on_wake_toggle(new_val)
+            except Exception:
+                pass
+
+    def _update_wake_btn(self, enabled: bool) -> None:
+        if hasattr(self, "_util_wake_btn"):
+            self._util_wake_btn.setText("🎙 Wake: ON" if enabled else "🎙 Wake: OFF")
+            self._util_wake_btn.setStyleSheet(
+                build_button_stylesheet(
+                    _ACTIVE_THEME,
+                    "success" if enabled else "utility",
+                    radius=4,
+                    padding="0 7px",
+                )
+            )
+
+    def trigger_wake_flash(self) -> None:
+        """Thread-safe: pulse [ WAKE ] HUD feedback without overriding PTT or MUTED."""
+        self._wake_flash_sig.emit()
+
+    def _on_wake_flash_ui(self) -> None:
+        if self._ptt_active or self._muted:
+            return
+        self._apply_state("WAKE")
+        self._wake_flash_tmr.start(1100)
+
+    def _on_wake_flash_timeout(self) -> None:
+        if self._ptt_active or self._muted:
+            return
+        if (self._raw_state or "").strip().upper() == "WAKE":
+            self._apply_state("LISTENING")
 
     # ── Customization ─────────────────────────────────────────────────────────────
 
@@ -3099,7 +3153,11 @@ class MainWindow(QMainWindow):
             )
             util_css = build_button_stylesheet(theme, "utility", radius=4, padding="0 7px")
             for btn in bar.findChildren(QPushButton):
-                if btn not in (getattr(self, "_util_brief_btn", None), getattr(self, "_util_autostart_btn", None)):
+                if btn not in (
+                    getattr(self, "_util_brief_btn", None),
+                    getattr(self, "_util_autostart_btn", None),
+                    getattr(self, "_util_wake_btn", None),
+                ):
                     btn.setStyleSheet(util_css)
         if hasattr(self, "_drawer_btn"):
             self._drawer_btn.setStyleSheet(build_button_stylesheet(theme, "utility", radius=6, padding="0"))
@@ -3138,6 +3196,8 @@ class MainWindow(QMainWindow):
             self._update_brief_btn(_gbe())
         except Exception:
             pass
+        if hasattr(self, "_wake_enabled"):
+            self._update_wake_btn(self._wake_enabled)
 
     def _on_setup_done(self, key: str, os_name: str) -> None:
         os.makedirs(CONFIG_DIR, exist_ok=True)
@@ -3259,6 +3319,22 @@ class VISIONUI:
     @property
     def ptt_active(self) -> bool:
         return self._win._ptt_active
+
+    @property
+    def on_wake_toggle(self):
+        return self._win.on_wake_toggle
+
+    @on_wake_toggle.setter
+    def on_wake_toggle(self, cb) -> None:
+        self._win.on_wake_toggle = cb
+
+    @property
+    def wake_enabled(self) -> bool:
+        return self._win._wake_enabled
+
+    def trigger_wake_flash(self) -> None:
+        """Thread-safe: show subtle [ WAKE ] HUD pulse (never overrides active PTT)."""
+        self._win.trigger_wake_flash()
 
     @property
     def get_plugins(self):

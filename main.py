@@ -71,8 +71,9 @@ from actions.background_monitor import (
     add_monitor, remove_monitor, list_monitors, check_all as monitor_check_all,
 )
 from actions.web_search        import _news as _fetch_news_sync
-from memory.config_manager     import get_allowed_languages, get_brief_enabled
+from memory.config_manager     import get_allowed_languages, get_brief_enabled, get_wake_enabled
 from core.plugin_loader        import discover_plugins
+from core.wake_word            import LocalWakeEngine, WakeWordController
 
 def get_base_dir():
     if getattr(sys, "frozen", False):
@@ -623,6 +624,17 @@ class VISIONLive:
         self.ui.on_ptt_finalize   = self._on_ptt_finalize
         self.ui.on_ptt_end        = self._on_ptt_end
         self.ui.on_wake_suppress  = self._on_wake_suppress
+        self.ui.on_wake_toggle    = self._on_wake_toggle
+        self._wake = WakeWordController(
+            enabled=get_wake_enabled(),
+            post_speech_cooldown_s=1.5,
+            trigger_cooldown_s=2.0,
+            command_window_s=7.0,
+            on_wake_detected=self._on_wake_detected,
+            on_window_timeout=self._on_wake_window_timeout,
+            on_log=self._on_wake_log,
+        )
+        self._local_wake = LocalWakeEngine(self._wake)
         self._turn_done_event: asyncio.Event | None = None
         self._dashboard     = None
         self._briefing_sent    = False          # morning briefing fires once per process
@@ -695,6 +707,8 @@ class VISIONLive:
     def set_speaking(self, value: bool):
         with self._speaking_lock:
             self._is_speaking = value
+        if hasattr(self, "_wake"):
+            self._wake.set_speaking(value)
         if value:
             self.ui.set_state("SPEAKING")
         elif not self.ui.muted:
@@ -722,6 +736,46 @@ class VISIONLive:
     def _on_wake_suppress(self, suppressed: bool) -> None:
         """Step 3 hook: temporarily suppress wake-word re-triggers while PTT is active."""
         self._wake_word_suppressed = bool(suppressed)
+        self._wake.set_suppressed(suppressed)
+
+    def _on_wake_log(self, msg: str) -> None:
+        print(msg)
+        self.ui.write_log(f"SYS: {msg}")
+
+    def _on_wake_toggle(self, enabled: bool) -> None:
+        self._wake.set_enabled(enabled)
+        if not self.ui.muted and not self._is_speaking and not self._ptt_active:
+            self.ui.set_state("LISTENING")
+
+    def _on_wake_detected(self, trailing_text: str, source: str) -> None:
+        self.ui.trigger_wake_flash()
+        if source == "local" and self._loop and self.session:
+            prompt = (
+                trailing_text
+                if trailing_text
+                else (
+                    "The user just said the wake word 'Hey VISION'. "
+                    "Acknowledge briefly in 1 short sentence in English "
+                    "(or Tamil only if the prior turn was Tamil)."
+                )
+            )
+            try:
+                asyncio.run_coroutine_threadsafe(
+                    self.session.send_client_content(
+                        turns={"parts": [{"text": prompt}]},
+                        turn_complete=True,
+                    ),
+                    self._loop,
+                )
+            except Exception as exc:
+                print(f"[WAKE] ERROR failed to dispatch wake turn: {exc}")
+
+    def _on_wake_window_timeout(self) -> None:
+        if not self.ui.muted and not self._is_speaking and not self._ptt_active:
+            if self._local_wake.available:
+                self.ui.set_state("STANDBY")
+            else:
+                self.ui.set_state("LISTENING")
 
     def _on_ptt_start(self) -> None:
         """Called when V or the V · PTT button is pressed: barge-in and open PC mic."""
@@ -1097,6 +1151,8 @@ class VISIONLive:
                 is_speaking = self._is_speaking
             if not is_speaking and not self._phone_active and (self._ptt_active or not self.ui.muted):
                 data = indata.tobytes()
+                if self._wake.enabled and self._local_wake.available and not self._wake.suppressed:
+                    self._local_wake.feed_audio(data)
                 if self._ptt_active:
                     try:
                         import numpy as _np
@@ -1115,14 +1171,22 @@ class VISIONLive:
                     if now_t - self._ptt_last_log_t >= 0.8:
                         self._ptt_last_log_t = now_t
                         print(f"[MIC] PTT frames={self._ptt_frames} bytes={self._ptt_bytes} rms={rms:.1f}")
-                try:
-                    loop.call_soon_threadsafe(
-                        self._enqueue_audio_chunk,
-                        self.out_queue,
-                        {"data": data, "mime_type": "audio/pcm"},
-                    )
-                except Exception:
-                    pass
+                # When local Vosk wake-word engine is active and Wake: ON, gate
+                # streaming audio to Gemini Live until PTT or an active wake window.
+                allow_live_send = (
+                    self._ptt_active
+                    or not (self._wake.enabled and self._local_wake.available)
+                    or self._wake.in_command_window
+                )
+                if allow_live_send:
+                    try:
+                        loop.call_soon_threadsafe(
+                            self._enqueue_audio_chunk,
+                            self.out_queue,
+                            {"data": data, "mime_type": "audio/pcm"},
+                        )
+                    except Exception:
+                        pass
 
         try:
             with sd.InputStream(
@@ -1180,6 +1244,11 @@ class VISIONLive:
                             if txt:
                                 in_buf.append(txt)
                                 self._last_user_speech = time.monotonic()
+                                if self._wake.enabled:
+                                    if self._wake.in_command_window:
+                                        self._wake.note_user_activity()
+                                    elif not self._local_wake.available:
+                                        self._wake.process_transcript(txt, source="live")
 
                         if sc.turn_complete:
                             if self._turn_done_event:
@@ -1582,8 +1651,10 @@ class VISIONLive:
             except asyncio.TimeoutError:
                 # No audio for 1 s â†’ phone mic inactive, give PC mic back
                 self._phone_active = False
+                self._wake.set_phone_active(False)
                 continue
             self._phone_active = True   # phone is streaming â€” silence PC mic
+            self._wake.set_phone_active(True)
             with self._speaking_lock:
                 speaking = self._is_speaking
             if not speaking and not self.ui.muted:

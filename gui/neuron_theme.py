@@ -157,6 +157,19 @@ STATE_BADGES: dict[str, dict[str, Any]] = {
         "secondary":       "#fbbf24",
         "pulse_speed":     1.4,
     },
+    "WAKE": {
+        "key":             "WAKE",
+        "label":           "WAKE",
+        "bracketed":       "[ WAKE ]",
+        "subtitle":        "WAKE WORD · DETECTED",
+        "color":           "#10b981",
+        "bg":              "rgba(6, 54, 42, 220)",
+        "border":          "#10b981",
+        "glow":            "#34d399",
+        "core_accent":     "#10b981",
+        "secondary":       "#22d3ee",
+        "pulse_speed":     1.5,
+    },
     "SPEAKING": {
         "key":             "SPEAKING",
         "label":           "SPEAKING",
@@ -303,6 +316,8 @@ def resolve_hud_state(state: str, muted: bool = False, speaking: bool = False) -
         return "LISTENING"
     if norm in ("PTT", "PUSH_TO_TALK", "PUSH-TO-TALK"):
         return "PTT"
+    if norm in ("WAKE", "WAKE_DETECTED"):
+        return "WAKE"
     if norm in ("SPEAKING", "TALKING"):
         return "SPEAKING"
     if norm in ("THINKING",):

@@ -91,6 +91,23 @@ def save_brief_enabled(enabled: bool) -> None:
     CONFIG_FILE.write_text(json.dumps(data, indent=4), encoding="utf-8")
 
 
+def get_wake_enabled() -> bool:
+    """Return persisted wake-word preference (safe default: False)."""
+    return bool(load_api_keys().get("wake_word_enabled", False))
+
+
+def save_wake_enabled(enabled: bool) -> None:
+    ensure_config_dir()
+    data: dict = {}
+    if CONFIG_FILE.exists():
+        try:
+            data = json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
+        except Exception:
+            data = {}
+    data["wake_word_enabled"] = bool(enabled)
+    CONFIG_FILE.write_text(json.dumps(data, indent=4), encoding="utf-8")
+
+
 def get_allowed_languages() -> list[str]:
     """Return allowed assistant language codes, defaulting safely to ['en', 'ta']."""
     raw = load_api_keys().get("allowed_languages")
