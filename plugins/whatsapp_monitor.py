@@ -14,8 +14,9 @@ Defaults:
 - Deduplicates `(sender, normalized_message)` within a 15s time window so reused
   `notif_id`s with new messages report immediately, and repeated short replies
   ("Ok", "Hi") report again after the cooldown window.
-- Respects mute state and queues spoken alerts during active PTT / busy / errors
-  with retry/flush so announcements are never dropped silently.
+- Announces incoming messages aloud even when the microphone is muted; queues
+  spoken alerts only during active PTT speech (or busy/failed dispatch) with
+  retry/flush right after PTT ends.
 """
 from __future__ import annotations
 
@@ -373,13 +374,11 @@ def _deliver_report(player, sender: str, message: str, auto_reply: bool = False)
 
     speech_sender = _clean_for_speech(sender) or "someone"
     spoken = f"New message from {speech_sender} on WhatsApp, Yathish."
-    muted = _is_muted(player)
-    ptt = _is_ptt_active(player)
-    if muted or ptt:
+    if _is_ptt_active(player):
         _queue_announcement(speech_sender, spoken)
         _diag_log(
             "queued_spoken",
-            f"[WA_MONITOR] Queued spoken alert for {speech_sender} (muted={muted}, ptt={ptt}).",
+            f"[WA_MONITOR] Queued spoken alert for {speech_sender} (ptt_active=True).",
             throttle_s=3.0,
         )
     elif not _speak_announcement(player, spoken):
@@ -397,12 +396,14 @@ def _deliver_report(player, sender: str, message: str, auto_reply: bool = False)
 
 def _speak_announcement(player, text: str) -> bool:
     clean_text = _clean_for_speech(text) or text
-    print(f"[WA_MONITOR] Speaking announcement: {clean_text}")
+    mic_muted = _is_muted(player)
+    msg = f"[WA_MONITOR] Speaking announcement (mic_muted={mic_muted}): {clean_text}"
+    print(msg)
     if player is None:
         return True
     if hasattr(player, "write_log"):
         try:
-            player.write_log(f"SYS: [WA_MONITOR] Speaking announcement: {clean_text}")
+            player.write_log(f"SYS: {msg}")
         except Exception:
             pass
     say_fn = getattr(player, "request_say", None)
@@ -422,7 +423,7 @@ def _speak_announcement(player, text: str) -> bool:
 
 
 def _flush_pending_announcements(player) -> None:
-    if _is_muted(player) or _is_ptt_active(player):
+    if _is_ptt_active(player):
         return
     with _state_lock:
         if not _pending_announcements:
@@ -431,7 +432,7 @@ def _flush_pending_announcements(player) -> None:
         _pending_announcements.clear()
     remaining: list[tuple[str, str]] = []
     for idx, (sender, spoken) in enumerate(queued):
-        if _is_muted(player) or _is_ptt_active(player):
+        if _is_ptt_active(player):
             remaining.extend(queued[idx:])
             break
         if not _speak_announcement(player, spoken):
