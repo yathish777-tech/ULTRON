@@ -2488,7 +2488,7 @@ class MainWindow(QMainWindow):
         self._header_badge = QLabel("[ STANDBY ]")
         self._header_badge.setFont(mono_font(9, bold=True))
         self._header_badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self._header_badge.setMinimumWidth(148)
+        self._header_badge.setMinimumWidth(156)
         lay.addWidget(self._header_badge, stretch=0)
 
         # Right: Live clock + date
@@ -2824,9 +2824,9 @@ class MainWindow(QMainWindow):
         )
         lay = QHBoxLayout(w)
         lay.setContentsMargins(10, 4, 12, 4)
-        lay.setSpacing(5)
+        lay.setSpacing(4)
 
-        util_style = build_button_stylesheet(_ACTIVE_THEME, "utility", radius=4, padding="0 7px")
+        util_style = build_button_stylesheet(_ACTIVE_THEME, "utility", radius=4, padding="0 6px")
 
         def _ubtn(text: str, tip: str, cb=None, enabled: bool = True) -> QPushButton:
             b = QPushButton(text)
@@ -3153,7 +3153,7 @@ class MainWindow(QMainWindow):
                     _ACTIVE_THEME,
                     "primary" if theme_name == "holo-amber" else "utility",
                     radius=4,
-                    padding="0 7px",
+                    padding="0 6px",
                 )
             )
 
@@ -3491,7 +3491,7 @@ class MainWindow(QMainWindow):
             bar.setStyleSheet(
                 f"QWidget#NeuronUtilityBar {{ background: {theme['DARK']}; border-top: 1px solid {theme['BORDER']}; }}"
             )
-            util_css = build_button_stylesheet(theme, "utility", radius=4, padding="0 7px")
+            util_css = build_button_stylesheet(theme, "utility", radius=4, padding="0 6px")
             for btn in bar.findChildren(QPushButton):
                 if btn not in (
                     getattr(self, "_util_brief_btn", None),

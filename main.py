@@ -777,7 +777,7 @@ class VISIONLive:
         self.set_speaking(False)
         if self._turn_done_event:
             self._turn_done_event.clear()
-        self.ui.write_log("SYS: Interrupted â€” listening...")
+        self.ui.write_log("SYS: Interrupted — listening...")
 
     def _on_wake_suppress(self, suppressed: bool) -> None:
         """Step 3 hook: temporarily suppress wake-word re-triggers while PTT is active."""
@@ -894,7 +894,7 @@ class VISIONLive:
 
     def speak_error(self, tool_name: str, error: str):
         short = str(error)[:120]
-        self.ui.write_log(f"ERR: {tool_name} â€” {short}")
+        self.ui.write_log(f"ERR: {tool_name} — {short}")
         self.speak(f"Sir, {tool_name} encountered an error. {short}")
 
     def _build_config(self) -> types.LiveConnectConfig:
@@ -1086,7 +1086,7 @@ class VISIONLive:
                 _mode = args.get("mode", "search")
                 if r and not r.startswith("No results") and not r.startswith("Search failed"):
                     _query = args.get("query") or ", ".join(args.get("items", []))
-                    _label = f"{_mode.upper()} â€” {_query[:38]}" if _query else _mode.upper()
+                    _label = f"{_mode.upper()} — {_query[:38]}" if _query else _mode.upper()
                     self.ui.show_content(_label, r)
             elif name == "file_processor":
                 if not args.get("file_path") and self.ui.current_file:
@@ -1561,7 +1561,7 @@ class VISIONLive:
                 )
                 if not failed:
                     # Show on UI content panel immediately
-                    self.ui.show_content("NEWS â€” top world news today", news_text)
+                    self.ui.show_content("NEWS — top world news today", news_text)
 
                     p2 = (
                         f"[BRIEFING] Here are today's top news headlines:\n{news_text}\n\n"
@@ -1570,7 +1570,7 @@ class VISIONLive:
                     )
                 else:
                     self.ui.write_log(
-                        f"SYS: News unavailable â€” backend returned: {news_text[:120]!r}"
+                        f"SYS: News unavailable — backend returned: {news_text[:120]!r}"
                     )
                     p2 = (
                         "News headlines could not be fetched right now. "

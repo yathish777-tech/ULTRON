@@ -104,34 +104,35 @@ ARC_CYAN_THEME: dict[str, str] = {
     "FONT_MONO":      FONT_MONO_FAMILY,
 }
 
-# Holographic Amber Sphere HUD palette: dark obsidian canvas with warm gold/amber rings.
+# Holographic Amber Sphere HUD palette: deep obsidian framing, crisp warm amber/bronze borders,
+# high-contrast cream-gold typography, and luminous golden orbital accents.
 HOLO_AMBER_THEME: dict[str, str] = {
     "NAME":           "holo-amber",
-    "BG":             "#050508",
-    "DARK":           "#09070b",
-    "PANEL":          "#100c12",
-    "PANEL2":         "#17111a",
-    "PANEL_SURFACE":  "rgba(16, 12, 18, 222)",
-    "PANEL2_SURFACE": "rgba(23, 17, 26, 228)",
-    "BAR_BG":         "#1a130b",
-    "BORDER":         "#3a2810",
-    "BORDER_A":       "#573b16",
-    "BORDER_B":       "#7d551e",
-    "PRI":            "#ffb020",
-    "PRI_DIM":        "#ff7a00",
-    "PRI_GHO":        "#2b1c08",
-    "SYNAPSE":        "#8f5b18",
-    "GRID":           "#1e1509",
+    "BG":             "#060609",
+    "DARK":           "#0a080d",
+    "PANEL":          "#110e13",
+    "PANEL2":         "#18131a",
+    "PANEL_SURFACE":  "rgba(17, 14, 19, 232)",
+    "PANEL2_SURFACE": "rgba(24, 19, 26, 238)",
+    "BAR_BG":         "#1f170d",
+    "BORDER":         "#4d371a",
+    "BORDER_A":       "#6e4d23",
+    "BORDER_B":       "#9c6d2c",
+    "PRI":            "#ffb833",
+    "PRI_DIM":        "#e07b10",
+    "PRI_GHO":        "#30200a",
+    "SYNAPSE":        "#a66d20",
+    "GRID":           "#21170a",
     "ACC":            "#ff7a00",
-    "ACC2":           "#ffe39f",
+    "ACC2":           "#ffe8a8",
     "GREEN":          "#10b981",
     "GREEN_D":        "#059669",
     "RED":            "#ef4444",
     "MUTED_C":        "#f43f5e",
-    "TEXT":           "#f6e5c8",
-    "TEXT_MED":       "#d4b27f",
-    "TEXT_DIM":       "#8c6f46",
-    "WHITE":          "#ffe39f",
+    "TEXT":           "#faebd0",
+    "TEXT_MED":       "#dfc296",
+    "TEXT_DIM":       "#b09164",
+    "WHITE":          "#fff2cc",
     "FONT_UI":        FONT_UI_FAMILY,
     "FONT_MONO":      FONT_MONO_FAMILY,
 }
@@ -374,10 +375,10 @@ def get_state_badge(
     key = resolve_hud_state(state, muted=muted, speaking=speaking)
     badge = dict(STATE_BADGES.get(key, STATE_BADGES["STANDBY"]))
     if theme and theme.get("NAME") == "holo-amber" and key not in ("MUTED", "ERROR"):
-        badge["core_accent"] = "#ffe39f" if key == "SPEAKING" else theme["PRI"]
+        badge["core_accent"] = "#ffe8a8" if key == "SPEAKING" else theme["PRI"]
         badge["secondary"] = theme["PRI_DIM"]
-        badge["color"] = "#ffe39f" if key in ("SPEAKING", "PTT", "WAKE") else theme["PRI"]
-        badge["bg"] = "rgba(48, 30, 8, 215)"
+        badge["color"] = "#fff0c2" if key in ("SPEAKING", "PTT", "WAKE") else theme["PRI"]
+        badge["bg"] = "rgba(40, 26, 8, 228)"
         badge["border"] = theme["PRI"] if key != "STANDBY" else theme["BORDER_B"]
         badge["glow"] = theme["ACC2"]
         return badge

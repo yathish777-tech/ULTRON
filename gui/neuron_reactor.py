@@ -147,6 +147,9 @@ class NeuronReactorWidget(QWidget):
             for i in range(34)
         ]
 
+        # Subtle radiating synaptic filaments (left & right wings fanning from the sphere)
+        self._syn_wings: list[tuple[list[tuple[float, float]], list[tuple[int, int]]]] = self._build_synaptic_wings()
+
         self._face_px: QPixmap | None = None
         if face_path:
             self._load_face(face_path)
@@ -200,6 +203,76 @@ class NeuronReactorWidget(QWidget):
         if not self._tmr.isActive():
             self._tmr.start(33)
         super().showEvent(event)
+
+    def _build_synaptic_wings(
+        self,
+    ) -> list[tuple[list[tuple[float, float]], list[tuple[int, int]]]]:
+        """Build deterministic left/right radiating neural filament graphs in normalized offsets."""
+        rng = random.Random(77)
+        wings: list[tuple[list[tuple[float, float]], list[tuple[int, int]]]] = []
+        for side in (-1.0, 1.0):
+            # 3 columns fanning outward from sphere edge: inner (x≈0.39), mid (x≈0.60), outer (x≈0.82)
+            col_specs = [
+                (0.39, 5, (-0.30, 0.30)),
+                (0.58, 4, (-0.38, 0.38)),
+                (0.80, 3, (-0.28, 0.28)),
+            ]
+            nodes: list[tuple[float, float]] = []
+            col_ranges: list[tuple[int, int]] = []
+            for base_x, count, (y_lo, y_hi) in col_specs:
+                start = len(nodes)
+                for i in range(count):
+                    t_frac = i / max(1, count - 1)
+                    ny = y_lo + (y_hi - y_lo) * t_frac + rng.uniform(-0.04, 0.04)
+                    nx = side * (base_x + rng.uniform(-0.03, 0.03))
+                    nodes.append((nx, ny))
+                col_ranges.append((start, len(nodes)))
+
+            edges: list[tuple[int, int]] = []
+            for c_idx in range(len(col_ranges) - 1):
+                s0, e0 = col_ranges[c_idx]
+                s1, e1 = col_ranges[c_idx + 1]
+                for i in range(s0, e0):
+                    for j in range(s1, e1):
+                        if abs(nodes[i][1] - nodes[j][1]) < 0.28:
+                            edges.append((i, j))
+            wings.append((nodes, edges))
+        return wings
+
+    def _paint_synaptic_wings(
+        self,
+        p: QPainter,
+        cx: float,
+        cy: float,
+        w: float,
+        h: float,
+        fw: float,
+        core_col: str,
+        sec_col: str,
+        hud_state: str,
+    ) -> None:
+        """Draw crisp, subtle radiating synaptic filaments fanning out from the neural sphere."""
+        if w < fw * 1.18:
+            return
+        span_x = min(w * 0.48, fw * 0.88)
+        span_y = min(h * 0.84, fw * 0.88)
+        line_alpha = 22 if hud_state == "MUTED" else int(48 + self._rms_smooth * 38)
+        node_alpha = 0.28 if hud_state == "MUTED" else min(0.85, 0.52 + self._rms_smooth * 0.30)
+        spr = self._get_glow_sprite(core_col, 12)
+
+        for nodes, edges in self._syn_wings:
+            pts = [QPointF(cx + nx * span_x, cy + ny * span_y) for nx, ny in nodes]
+            for e_idx, (i, j) in enumerate(edges):
+                pulse = 0.55 + 0.45 * math.sin(self._tick * 0.06 + e_idx * 0.7)
+                a = int(line_alpha * pulse)
+                p.setPen(QPen(qcol(core_col if e_idx % 3 == 0 else sec_col, a), 0.9))
+                p.drawLine(pts[i], pts[j])
+
+            for n_idx, pt in enumerate(pts):
+                pulse = 0.6 + 0.4 * math.sin(self._tick * 0.08 + n_idx * 0.9)
+                p.setOpacity(node_alpha * pulse)
+                p.drawPixmap(int(pt.x() - 6), int(pt.y() - 6), spr)
+        p.setOpacity(1.0)
 
     def _get_glow_sprite(self, hex_color: str, size_px: int = 18) -> QPixmap:
         """Return a cached soft radial glow sprite to keep particle rendering fast."""
@@ -383,6 +456,9 @@ class NeuronReactorWidget(QWidget):
         for gx in range(16, w, 36):
             for gy in range(16, h, 36):
                 p.drawPoint(gx, gy)
+
+        # Subtle radiating synaptic filaments behind the sphere
+        self._paint_synaptic_wings(p, cx, cy, float(w), float(h), float(fw), core_col, sec_col, hud_state)
 
         # Outer radial holographic telemetry spikes & brackets
         self._paint_outer_holo_spikes(p, cx, cy, fw, t, core_col, sec_col, hud_state)
@@ -757,11 +833,17 @@ class NeuronReactorWidget(QWidget):
         for pt in hex_pts:
             p.drawEllipse(pt, 2.0, 2.0)
 
-        # Central assistant label
-        p.setPen(QPen(qcol(t["WHITE"], 240 if hud_state != "MUTED" else 135), 1))
+        # Central assistant label with subtle obsidian backing for high legibility
+        pill_w = min(orb_r * 1.55, 112.0)
+        pill_h = 24.0
+        pill_rect = QRectF(cx - pill_w / 2.0, cy - pill_h / 2.0, pill_w, pill_h)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QBrush(qcol(t["BG"], 165)))
+        p.drawRoundedRect(pill_rect, 6.0, 6.0)
+        p.setPen(QPen(qcol(t["WHITE"], 250 if hud_state != "MUTED" else 145), 1))
         p.setFont(ui_font(10, bold=True))
         p.drawText(
-            QRectF(cx - orb_r, cy - 12, orb_r * 2.0, 24),
+            pill_rect,
             Qt.AlignmentFlag.AlignCenter,
             self._assistant_name.upper(),
         )
