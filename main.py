@@ -118,6 +118,18 @@ def _normalize_allowed_language(lang: str) -> str:
     return "English"
 
 
+_NON_EN_TA_SCRIPT_RE = re.compile(
+    r"[\u0900-\u097F\u0980-\u09FF\u0A00-\u0A7F\u0A80-\u0AFF\u0B00-\u0B7F"
+    r"\u0C00-\u0C7F\u0C80-\u0CFF\u0D00-\u0D7F\u0600-\u06FF\u0400-\u04FF"
+    r"\u0E00-\u0E7F\u3040-\u30FF\u4E00-\u9FFF\uAC00-\uD7AF]"
+)
+
+
+def _has_disallowed_script(text: str) -> bool:
+    """Return True if text contains Hindi/Devanagari or other non-EN/TA scripts."""
+    return bool(_NON_EN_TA_SCRIPT_RE.search(text or ""))
+
+
 def _build_language_policy_block(allowed_codes: list[str] | None = None) -> str:
     """Build a high-priority system instruction enforcing English and Tamil only."""
     codes = [c.lower() for c in (allowed_codes or ["en", "ta"]) if c.lower() in ("en", "ta")]
@@ -131,6 +143,8 @@ def _build_language_policy_block(allowed_codes: list[str] | None = None) -> str:
             "- Supported secondary language: Tamil (use Tamil ONLY when the user speaks Tamil or explicitly asks for Tamil).\n"
             "- STRICTLY FORBIDDEN: Never respond in Indonesian, Malay, Spanish, Hindi, Turkish, or any other language, "
             "even if greetings, background noise, or partial transcripts look ambiguous.\n"
+            "- If an input transcript appears in Hindi (Devanagari) or another disallowed language due to noise, "
+            "NEVER mirror it; respond briefly in English (or Tamil only if the prior turn was Tamil).\n"
             "- If audio or a greeting is unclear, respond briefly in English (or Tamil only if the user's prior turn was Tamil).\n\n"
         )
     return (
@@ -357,7 +371,7 @@ TOOL_DECLARATIONS = [
         "parameters": {
             "type": "OBJECT",
             "properties": {
-                "action":      {"type": "STRING", "description": "list | create_file | create_folder | delete | move | copy | rename | read | write | find | largest | disk_usage | organize_desktop | info"},
+                "action":      {"type": "STRING", "description": "list | open | open_folder | create_file | create_folder | delete | move | copy | rename | read | write | find | largest | disk_usage | organize_desktop | info"},
                 "path":        {"type": "STRING", "description": "File/folder path or shortcut: desktop, downloads, documents, home"},
                 "destination": {"type": "STRING", "description": "Destination path for move/copy"},
                 "new_name":    {"type": "STRING", "description": "New name for rename"},
@@ -1272,7 +1286,21 @@ class VISIONLive:
                         if sc.input_transcription and sc.input_transcription.text:
                             txt = _clean_transcript(sc.input_transcription.text)
                             if txt:
-                                in_buf.append(txt)
+                                if _has_disallowed_script(txt):
+                                    print(f"[LANG] Disallowed script detected in input transcript; re-anchoring to English.")
+                                    self.ui.write_log("SYS: [LANG] Ignored non-EN/TA script drift — staying in English/Tamil.")
+                                    if self.session:
+                                        try:
+                                            asyncio.create_task(
+                                                self.session.send_client_content(
+                                                    turns={"parts": [{"text": "[LANGUAGE POLICY] The previous mic transcript looked like Hindi or another unsupported language due to noise. Do NOT reply in Hindi or any language other than English (default) or Tamil. Ask briefly in English to repeat if unclear."}]},
+                                                    turn_complete=False,
+                                                )
+                                            )
+                                        except Exception:
+                                            pass
+                                else:
+                                    in_buf.append(txt)
                                 self._last_user_speech = time.monotonic()
                                 if self._wake.enabled:
                                     if self._wake.in_command_window:

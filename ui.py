@@ -45,6 +45,8 @@ from PyQt6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
+    QListWidget,
+    QListWidgetItem,
     QMainWindow,
     QMenu,
     QPlainTextEdit,
@@ -59,6 +61,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from core.clipboard_history import ClipboardHistory
 from core.ptt import PTTController
 
 from gui.neuron_reactor import NeuronReactorWidget, WaveformBarWidget
@@ -1235,6 +1238,148 @@ class ClipboardPanel(QWidget):
         self._dismiss_timer.start(8000)
 
 
+class ClipboardHistoryOverlay(QWidget):
+    """Floating 'All Paste' picker displaying recent clipboard history entries."""
+
+    copy_requested = pyqtSignal(str)
+    paste_to_cmd_requested = pyqtSignal(str)
+    clear_requested = pyqtSignal()
+    _OW, _OH = 440, 360
+
+    def __init__(self, entries: list[dict], parent=None):
+        super().__init__(parent)
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        self.apply_theme(_ACTIVE_THEME)
+        self.setFixedSize(self._OW, self._OH)
+        self._entries = list(entries)
+
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(16, 14, 16, 14)
+        lay.setSpacing(8)
+
+        hdr = QHBoxLayout()
+        title = QLabel("📋  CLIPBOARD HISTORY  (ALL PASTE)")
+        title.setFont(ui_font(10, bold=True))
+        title.setStyleSheet(f"color: {C.PRI}; background: transparent;")
+        hdr.addWidget(title)
+        hdr.addStretch()
+        count_lbl = QLabel(f"{len(self._entries)}")
+        count_lbl.setFont(mono_font(8, bold=True))
+        count_lbl.setStyleSheet(f"color: {C.TEXT_DIM}; background: transparent;")
+        hdr.addWidget(count_lbl)
+        lay.addLayout(hdr)
+
+        sep = QFrame()
+        sep.setFrameShape(QFrame.Shape.HLine)
+        sep.setStyleSheet(f"color: {C.BORDER};")
+        lay.addWidget(sep)
+
+        self._list = QListWidget()
+        self._list.setFont(mono_font(8))
+        self._list.setStyleSheet(
+            f"""
+            QListWidget {{
+                background: {C.BG};
+                color: {C.TEXT};
+                border: 1px solid {C.BORDER};
+                border-radius: 5px;
+                padding: 4px;
+            }}
+            QListWidget::item {{
+                padding: 6px;
+                border-radius: 4px;
+            }}
+            QListWidget::item:selected {{
+                background: {C.PRI_GHO};
+                color: {C.WHITE};
+                border: 1px solid {C.PRI_DIM};
+            }}
+            {build_scrollbar_stylesheet(_ACTIVE_THEME, width=6)}
+            """
+        )
+        self._populate(self._entries)
+        self._list.itemDoubleClicked.connect(lambda _it: self._emit_copy())
+        lay.addWidget(self._list, stretch=1)
+
+        btn_row = QHBoxLayout()
+        btn_row.setSpacing(6)
+
+        copy_btn = QPushButton("COPY")
+        copy_btn.setFixedHeight(30)
+        copy_btn.setFont(ui_font(8, bold=True))
+        copy_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        copy_btn.setStyleSheet(build_button_stylesheet(_ACTIVE_THEME, "primary", radius=4))
+        copy_btn.clicked.connect(self._emit_copy)
+        btn_row.addWidget(copy_btn)
+
+        paste_btn = QPushButton("PASTE TO CMD")
+        paste_btn.setFixedHeight(30)
+        paste_btn.setFont(ui_font(8, bold=True))
+        paste_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        paste_btn.setStyleSheet(build_button_stylesheet(_ACTIVE_THEME, "success", radius=4))
+        paste_btn.clicked.connect(self._emit_paste_cmd)
+        btn_row.addWidget(paste_btn)
+
+        clear_btn = QPushButton("CLEAR")
+        clear_btn.setFixedHeight(30)
+        clear_btn.setFont(ui_font(8, bold=True))
+        clear_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        clear_btn.setStyleSheet(build_button_stylesheet(_ACTIVE_THEME, "danger", radius=4))
+        clear_btn.clicked.connect(self._emit_clear)
+        btn_row.addWidget(clear_btn)
+
+        close_btn = QPushButton("CLOSE")
+        close_btn.setFixedHeight(30)
+        close_btn.setFont(ui_font(8))
+        close_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        close_btn.setStyleSheet(build_button_stylesheet(_ACTIVE_THEME, "ghost", radius=4))
+        close_btn.clicked.connect(self.hide)
+        btn_row.addWidget(close_btn)
+
+        lay.addLayout(btn_row)
+
+    def apply_theme(self, theme: dict[str, str]) -> None:
+        self.setStyleSheet(build_dialog_stylesheet(theme, "ClipboardHistoryOverlay", radius=10))
+
+    def _populate(self, entries: list[dict]) -> None:
+        self._list.clear()
+        self._entries = list(entries)
+        if not self._entries:
+            item = QListWidgetItem("(clipboard history is empty)")
+            item.setFlags(Qt.ItemFlag.NoItemFlags)
+            self._list.addItem(item)
+            return
+        for entry in self._entries:
+            prefix = "🔒 " if entry.get("is_secret") else ""
+            label = f"[{entry.get('ts', '--:--')}] {prefix}{entry.get('preview', '')}"
+            it = QListWidgetItem(label)
+            it.setData(Qt.ItemDataRole.UserRole, entry.get("text", ""))
+            self._list.addItem(it)
+        self._list.setCurrentRow(0)
+
+    def _selected_text(self) -> str:
+        it = self._list.currentItem()
+        if it is None:
+            return ""
+        return str(it.data(Qt.ItemDataRole.UserRole) or "")
+
+    def _emit_copy(self) -> None:
+        txt = self._selected_text()
+        if txt:
+            self.copy_requested.emit(txt)
+            self.hide()
+
+    def _emit_paste_cmd(self) -> None:
+        txt = self._selected_text()
+        if txt:
+            self.paste_to_cmd_requested.emit(txt)
+            self.hide()
+
+    def _emit_clear(self) -> None:
+        self.clear_requested.emit()
+        self._populate([])
+
+
 class RemoteKeyOverlay(QWidget):
     """Floating overlay — QR code for instant phone pairing + manual key fallback."""
 
@@ -1562,6 +1707,9 @@ class MainWindow(QMainWindow):
         self._remote_overlay: RemoteKeyOverlay | None = None
         self._customize_overlay: CustomizeOverlay | None = None
         self._plugin_manager_overlay: PluginManagerOverlay | None = None
+        self._clipboard_history = ClipboardHistory(max_items=25)
+        self._clipboard_history_overlay: ClipboardHistoryOverlay | None = None
+        self._ignore_next_clipboard: str | None = None
         self._cam_streaming = False
 
         central = QWidget()
@@ -2645,6 +2793,7 @@ class MainWindow(QMainWindow):
         self._util_brief_btn = _ubtn("☀ Brief", "Toggle Morning Briefing", self._toggle_brief)
         self._util_autostart_btn = _ubtn("⟳ Auto", "Toggle OS Auto-Start", self._toggle_autostart)
         _ubtn("⊞ Shortcut", "Create Desktop Shortcut", self._create_desktop_shortcut)
+        _ubtn("📋 Clips", "Open Clipboard History (All Paste)", self._open_clipboard_history)
         self._util_wake_btn = _ubtn("🎙 Wake: OFF", "Toggle 'Hey VISION' / 'Hi VISION' wake word", self._toggle_wake, enabled=True)
         _ubtn("⛶", "Toggle Fullscreen [F11]", self._toggle_fullscreen)
         _ubtn("—", "Minimize Window", self.showMinimized)
@@ -2917,11 +3066,46 @@ class MainWindow(QMainWindow):
 
     def _on_clipboard_changed(self) -> None:
         try:
-            text = QApplication.clipboard().text().strip()
+            raw_text = QApplication.clipboard().text()
+            if self._ignore_next_clipboard is not None and raw_text == self._ignore_next_clipboard:
+                self._ignore_next_clipboard = None
+                return
+            self._ignore_next_clipboard = None
+            text = raw_text.strip()
+            if not text:
+                return
+            self._clipboard_history.add(raw_text, source="clipboard")
             if len(text) >= 10:
                 self._clipboard_sig.emit(text)
         except Exception:
             pass
+
+    def _open_clipboard_history(self) -> None:
+        cw = self.centralWidget()
+        if self._clipboard_history_overlay:
+            self._clipboard_history_overlay.hide()
+        ov = ClipboardHistoryOverlay(self._clipboard_history.items(), parent=cw)
+        ov.copy_requested.connect(self._copy_history_item)
+        ov.paste_to_cmd_requested.connect(self._paste_history_to_cmd)
+        ov.clear_requested.connect(self._clipboard_history.clear)
+        ow, oh = ClipboardHistoryOverlay._OW, ClipboardHistoryOverlay._OH
+        ov.setGeometry((cw.width() - ow) // 2, (cw.height() - oh) // 2, ow, oh)
+        ov.show()
+        ov.raise_()
+        self._clipboard_history_overlay = ov
+
+    def _copy_history_item(self, text: str) -> None:
+        self._ignore_next_clipboard = text
+        QApplication.clipboard().setText(text)
+        self._log.append_log("SYS: [Clipboard] Copied entry from history.")
+
+    def _paste_history_to_cmd(self, text: str) -> None:
+        self._ignore_next_clipboard = text
+        QApplication.clipboard().setText(text)
+        if hasattr(self, "_input"):
+            self._input.setText(text.replace("\r\n", " ").replace("\n", " "))
+            self._input.setFocus()
+        self._log.append_log("SYS: [Clipboard] Pasted entry into COMMAND box.")
 
     def _show_clipboard_panel(self, text: str) -> None:
         self._clipboard_panel.show_clipboard(text)
@@ -3197,6 +3381,10 @@ class VISIONUI:
     @property
     def current_file(self) -> str | None:
         return self._win._drop_zone.current_file()
+
+    @property
+    def clipboard_history(self):
+        return self._win._clipboard_history
 
     @property
     def on_text_command(self):

@@ -5,6 +5,7 @@ LANGUAGE POLICY (STRICT):
 - Default language: **English**.
 - Supported secondary language: **Tamil** (use Tamil ONLY when the user speaks Tamil or explicitly asks for Tamil).
 - Strict prohibition: Do **NOT** respond in Indonesian, Malay, Spanish, Hindi, Turkish, French, or any other language — even if background noise, a greeting, or a partial transcript looks ambiguous.
+- If an input transcript appears in Hindi (Devanagari) or any language other than English or Tamil due to mic noise, NEVER mirror that language — respond briefly in **English** (or **Tamil** only if the user's prior turn was Tamil) and ask the user to repeat if unclear.
 - If a greeting, audio chunk, or transcript is unclear or noisy, respond briefly in **English** (or **Tamil** only if the user's prior turn was Tamil).
 - Never drift languages during greetings, news briefings, alerts, or proactive check-ins.
 
