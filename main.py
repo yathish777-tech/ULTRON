@@ -273,12 +273,20 @@ TOOL_DECLARATIONS = [
     },
     {
         "name": "send_message",
-        "description": "Sends a text message via WhatsApp, Telegram, or other messaging platform.",
+        "description": (
+            "Sends a text message via WhatsApp, Telegram, or other messaging platform. "
+            "NEVER pass spoken command wrappers ('kita sola sonna', 'kitta solla sonna', 'ku message pannu', "
+            "'ku sollu', 'tell X that', 'send to X saying') inside message_text. "
+            "Clean/translate the message body into concise English unless explicitly asked to send in Tamil. "
+            "For busy / contact-later messages, ALWAYS use third-person assistant format: "
+            "\"I am {assistant_name}, {owner_name}'s personal AI Assistant, he is busy right now, he will contact you after 1hr.\" "
+            "(or 'later.' if no timeframe is given) — NEVER first-person \"I'm busy right now... - Your Vision Personal Assistant\"."
+        ),
         "parameters": {
             "type": "OBJECT",
             "properties": {
                 "receiver":     {"type": "STRING", "description": "Recipient contact name"},
-                "message_text": {"type": "STRING", "description": "The message to send"},
+                "message_text": {"type": "STRING", "description": "Clean composed message (no spoken command wrapper)"},
                 "platform":     {"type": "STRING", "description": "Platform: WhatsApp, Telegram, etc."}
             },
             "required": ["receiver", "message_text", "platform"]
