@@ -64,6 +64,7 @@ from PyQt6.QtWidgets import (
 from core.clipboard_history import ClipboardHistory
 from core.ptt import PTTController
 
+from gui.dynamic_island import DynamicIslandWidget
 from gui.neuron_reactor import NeuronReactorWidget, WaveformBarWidget
 from gui.neuron_theme import (
     ARC_CYAN_THEME,
@@ -1690,6 +1691,8 @@ class MainWindow(QMainWindow):
         self._raw_state = "STANDBY"
         self._ptt_active = False
         self._wake_enabled = False
+        self._island_enabled = False
+        self._island: DynamicIslandWidget | None = None
         self._ptt = PTTController(
             release_tail_ms=300,
             on_barge_in=self._do_interrupt,
@@ -1801,11 +1804,19 @@ class MainWindow(QMainWindow):
         # Quick-access drawer (toggled from header ⚙) + Bottom utility bar sync
         self._quick_drawer = self._build_quick_drawer()
         self._update_autostart_btn(self._check_autostart())
-        from memory.config_manager import get_brief_enabled as _gbe, get_wake_enabled as _gwe
+        from memory.config_manager import (
+            get_brief_enabled as _gbe,
+            get_dynamic_island_enabled as _gdie,
+            get_wake_enabled as _gwe,
+        )
 
         self._update_brief_btn(_gbe())
         self._wake_enabled = _gwe()
         self._update_wake_btn(self._wake_enabled)
+        self._island_enabled = _gdie()
+        self._update_island_btn(self._island_enabled)
+        if self._island_enabled:
+            self._set_dynamic_island_visible(True, persist=False)
 
         self._wake_flash_tmr = QTimer(self)
         self._wake_flash_tmr.setSingleShot(True)
@@ -1861,6 +1872,7 @@ class MainWindow(QMainWindow):
         if app_inst is not None:
             app_inst.installEventFilter(self)
             app_inst.aboutToQuit.connect(self._force_end_ptt)
+            app_inst.aboutToQuit.connect(self._cleanup_island)
 
         self._apply_state("STANDBY")
 
@@ -1883,6 +1895,13 @@ class MainWindow(QMainWindow):
             act_remote = QAction("Remote Control", self)
             act_remote.triggered.connect(self._open_remote)
             menu.addAction(act_remote)
+
+            self._tray_island_act = QAction(
+                "Hide Dynamic Island" if self._island_enabled else "Show Dynamic Island",
+                self,
+            )
+            self._tray_island_act.triggered.connect(self._toggle_dynamic_island)
+            menu.addAction(self._tray_island_act)
 
             act_settings = QAction("Settings", self)
             act_settings.triggered.connect(self._open_customize)
@@ -1914,6 +1933,7 @@ class MainWindow(QMainWindow):
 
     def closeEvent(self, event) -> None:
         self._force_end_ptt()
+        self._cleanup_island()
         if hasattr(self, "_wake_flash_tmr"):
             self._wake_flash_tmr.stop()
         app_inst = QApplication.instance()
@@ -2794,6 +2814,7 @@ class MainWindow(QMainWindow):
         self._util_autostart_btn = _ubtn("⟳ Auto", "Toggle OS Auto-Start", self._toggle_autostart)
         _ubtn("⊞ Shortcut", "Create Desktop Shortcut", self._create_desktop_shortcut)
         _ubtn("📋 Clips", "Open Clipboard History (All Paste)", self._open_clipboard_history)
+        self._util_island_btn = _ubtn("🏝 Island: OFF", "Toggle Movable Dynamic Island HUD", self._toggle_dynamic_island, enabled=True)
         self._util_wake_btn = _ubtn("🎙 Wake: OFF", "Toggle 'Hey VISION' / 'Hi VISION' wake word", self._toggle_wake, enabled=True)
         _ubtn("⛶", "Toggle Fullscreen [F11]", self._toggle_fullscreen)
         _ubtn("—", "Minimize Window", self.showMinimized)
@@ -2994,6 +3015,93 @@ class MainWindow(QMainWindow):
             return
         if (self._raw_state or "").strip().upper() == "WAKE":
             self._apply_state("LISTENING")
+
+    def _ensure_island(self) -> DynamicIslandWidget:
+        if self._island is not None:
+            return self._island
+        from memory.config_manager import get_dynamic_island_pos, save_dynamic_island_pos
+
+        island = DynamicIslandWidget(theme=_ACTIVE_THEME)
+        pos = get_dynamic_island_pos()
+        if pos is not None:
+            island.set_position_clamped(pos["x"], pos["y"])
+        else:
+            island.place_default()
+
+        island.ptt_pressed.connect(lambda: self._begin_ptt(source="island"))
+        island.ptt_released.connect(lambda: self._end_ptt(source="island"))
+        island.mute_toggled.connect(self._toggle_mute)
+        island.screenshot_requested.connect(self._island_take_screenshot)
+        island.restore_requested.connect(self._restore_from_tray)
+        island.position_changed.connect(lambda x, y: save_dynamic_island_pos(x, y))
+        island.set_state(
+            self._raw_state,
+            muted=self._muted,
+            speaking=(self._raw_state.strip().upper() == "SPEAKING"),
+        )
+        self._island = island
+        return island
+
+    def _set_dynamic_island_visible(self, visible: bool, persist: bool = True) -> None:
+        self._island_enabled = bool(visible)
+        if persist:
+            from memory.config_manager import save_dynamic_island_enabled
+
+            save_dynamic_island_enabled(self._island_enabled)
+        if self._island_enabled:
+            island = self._ensure_island()
+            island.show()
+            island.raise_()
+        elif self._island is not None:
+            self._island.hide()
+        self._update_island_btn(self._island_enabled)
+
+    def _toggle_dynamic_island(self) -> None:
+        self._set_dynamic_island_visible(not self._island_enabled, persist=True)
+        self._log.append_log(f"SYS: [HUD] Dynamic Island {'shown' if self._island_enabled else 'hidden'}.")
+
+    def _update_island_btn(self, enabled: bool) -> None:
+        if hasattr(self, "_util_island_btn"):
+            self._util_island_btn.setText("🏝 Island: ON" if enabled else "🏝 Island: OFF")
+            self._util_island_btn.setStyleSheet(
+                build_button_stylesheet(
+                    _ACTIVE_THEME,
+                    "success" if enabled else "utility",
+                    radius=4,
+                    padding="0 7px",
+                )
+            )
+        if hasattr(self, "_tray_island_act") and self._tray_island_act is not None:
+            self._tray_island_act.setText("Hide Dynamic Island" if enabled else "Show Dynamic Island")
+
+    def _island_take_screenshot(self) -> None:
+        def _worker():
+            try:
+                from actions.screenshot import capture_screenshot
+
+                class _Proxy:
+                    def __init__(self, win: MainWindow):
+                        self._w = win
+
+                    def write_log(self, txt: str) -> None:
+                        self._w._log_sig.emit(txt)
+
+                    def show_camera_frame(self, img_bytes: bytes) -> None:
+                        self._w._camera_sig.emit(img_bytes)
+
+                capture_screenshot(mode="fullscreen", player=_Proxy(self), show_preview=True)
+            except Exception as exc:
+                self._log_sig.emit(f"ERR: Screenshot failed — {exc}")
+
+        threading.Thread(target=_worker, daemon=True, name="island-shot").start()
+
+    def _cleanup_island(self) -> None:
+        if self._island is not None:
+            try:
+                self._island.hide()
+                self._island.close()
+            except Exception:
+                pass
 
     # ── Customization ─────────────────────────────────────────────────────────────
 
@@ -3246,6 +3354,8 @@ class MainWindow(QMainWindow):
         badge = get_state_badge(state, muted=self._muted, speaking=speaking, theme=_ACTIVE_THEME)
         self._header_badge.setText(badge["bracketed"])
         self._header_badge.setStyleSheet(build_badge_stylesheet(badge, radius=5))
+        if self._island is not None:
+            self._island.set_state(state, muted=self._muted, speaking=speaking)
 
     def _check_config(self) -> bool:
         if not API_FILE.exists():
@@ -3286,6 +3396,7 @@ class MainWindow(QMainWindow):
                 if btn not in (
                     getattr(self, "_util_brief_btn", None),
                     getattr(self, "_util_autostart_btn", None),
+                    getattr(self, "_util_island_btn", None),
                     getattr(self, "_util_wake_btn", None),
                 ):
                     btn.setStyleSheet(util_css)
@@ -3328,6 +3439,10 @@ class MainWindow(QMainWindow):
             pass
         if hasattr(self, "_wake_enabled"):
             self._update_wake_btn(self._wake_enabled)
+        if hasattr(self, "_island_enabled"):
+            self._update_island_btn(self._island_enabled)
+        if self._island is not None:
+            self._island.apply_theme(theme)
 
     def _on_setup_done(self, key: str, os_name: str) -> None:
         os.makedirs(CONFIG_DIR, exist_ok=True)
@@ -3465,6 +3580,13 @@ class VISIONUI:
     @property
     def wake_enabled(self) -> bool:
         return self._win._wake_enabled
+
+    @property
+    def dynamic_island_enabled(self) -> bool:
+        return self._win._island_enabled
+
+    def toggle_dynamic_island(self) -> None:
+        self._win._toggle_dynamic_island()
 
     def trigger_wake_flash(self) -> None:
         """Thread-safe: show subtle [ WAKE ] HUD pulse (never overrides active PTT)."""

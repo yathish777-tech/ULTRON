@@ -108,6 +108,46 @@ def save_wake_enabled(enabled: bool) -> None:
     CONFIG_FILE.write_text(json.dumps(data, indent=4), encoding="utf-8")
 
 
+def get_dynamic_island_enabled() -> bool:
+    """Return persisted Dynamic Island visibility preference (default: False)."""
+    return bool(load_api_keys().get("dynamic_island_enabled", False))
+
+
+def save_dynamic_island_enabled(enabled: bool) -> None:
+    ensure_config_dir()
+    data: dict = {}
+    if CONFIG_FILE.exists():
+        try:
+            data = json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
+        except Exception:
+            data = {}
+    data["dynamic_island_enabled"] = bool(enabled)
+    CONFIG_FILE.write_text(json.dumps(data, indent=4), encoding="utf-8")
+
+
+def get_dynamic_island_pos() -> dict[str, int] | None:
+    """Return persisted {'x': int, 'y': int} Dynamic Island position, or None."""
+    raw = load_api_keys().get("dynamic_island_pos")
+    if isinstance(raw, dict) and "x" in raw and "y" in raw:
+        try:
+            return {"x": int(raw["x"]), "y": int(raw["y"])}
+        except Exception:
+            return None
+    return None
+
+
+def save_dynamic_island_pos(x: int, y: int) -> None:
+    ensure_config_dir()
+    data: dict = {}
+    if CONFIG_FILE.exists():
+        try:
+            data = json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
+        except Exception:
+            data = {}
+    data["dynamic_island_pos"] = {"x": int(x), "y": int(y)}
+    CONFIG_FILE.write_text(json.dumps(data, indent=4), encoding="utf-8")
+
+
 def get_allowed_languages() -> list[str]:
     """Return allowed assistant language codes, defaulting safely to ['en', 'ta']."""
     raw = load_api_keys().get("allowed_languages")

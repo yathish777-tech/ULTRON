@@ -28,6 +28,7 @@ from .neuron_theme import (
     ui_font,
 )
 from .neuron_reactor import NeuronReactorWidget, WaveformBarWidget
+from .dynamic_island import DynamicIslandWidget
 from .telemetry_panels import (
     CircularGaugeWidget,
     NetworkSparklineWidget,
@@ -41,6 +42,7 @@ __all__ = [
     "ARC_CYAN_THEME",
     "CircularGaugeWidget",
     "DEFAULT_THEME_NAME",
+    "DynamicIslandWidget",
     "NEURON_THEME",
     "NetworkSparklineWidget",
     "NeuronPanelCard",
