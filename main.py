@@ -173,6 +173,10 @@ TOOL_DECLARATIONS = [
                 "app_name": {
                     "type": "STRING",
                     "description": "Exact name of the application (e.g. 'WhatsApp', 'Chrome', 'Spotify')"
+                },
+                "force_new": {
+                    "type": "BOOLEAN",
+                    "description": "Optional: set true only if user explicitly asks for a new window or relaunch"
                 }
             },
             "required": ["app_name"]
@@ -656,6 +660,8 @@ class VISIONLive:
         self._ptt_rms_sum          = 0.0
         self._ptt_rms_max          = 0.0
         self._ptt_last_log_t       = 0.0
+        self._last_lang_drift_log  = 0.0
+        self._lang_drift_cooldown_s = 10.0
         self.ui.on_text_command   = self._on_text_command
         self.ui.on_remote_clicked = self._make_remote_key
         self.ui.on_interrupt      = self.interrupt
@@ -1209,6 +1215,8 @@ class VISIONLive:
                     self._ptt_rms_sum += rms
                     if rms > self._ptt_rms_max:
                         self._ptt_rms_max = rms
+                    if hasattr(self.ui, "set_audio_level"):
+                        self.ui.set_audio_level(min(1.0, rms / 2800.0))
                     if ptt_ctrl is not None:
                         ptt_ctrl.record_frame(len(data))
                     now_t = time.monotonic()
@@ -1254,6 +1262,30 @@ class VISIONLive:
         except asyncio.QueueFull:
             pass
 
+    def _handle_disallowed_script_input(self, txt: str) -> bool:
+        """
+        Ignore Hindi/third-language transcripts and debounce [LANG] drift logs
+        (at most once per `_lang_drift_cooldown_s` seconds).
+        """
+        if not _has_disallowed_script(txt):
+            return False
+        now = time.monotonic()
+        if (now - self._last_lang_drift_log) >= self._lang_drift_cooldown_s:
+            self._last_lang_drift_log = now
+            print("[LANG] Disallowed script detected in input transcript; re-anchoring to English.")
+            self.ui.write_log("SYS: [LANG] Ignored non-EN/TA script drift — staying in English/Tamil.")
+            if self.session:
+                try:
+                    asyncio.create_task(
+                        self.session.send_client_content(
+                            turns={"parts": [{"text": "[LANGUAGE POLICY] The previous mic transcript looked like Hindi or another unsupported language due to noise. Do NOT reply in Hindi or any language other than English (default) or Tamil. Ask briefly in English to repeat if unclear."}]},
+                            turn_complete=False,
+                        )
+                    )
+                except Exception:
+                    pass
+        return True
+
     async def _receive_audio(self):
         print("[VISION] ðŸ‘‚ Recv started")
         out_buf, in_buf = [], []
@@ -1286,20 +1318,7 @@ class VISIONLive:
                         if sc.input_transcription and sc.input_transcription.text:
                             txt = _clean_transcript(sc.input_transcription.text)
                             if txt:
-                                if _has_disallowed_script(txt):
-                                    print(f"[LANG] Disallowed script detected in input transcript; re-anchoring to English.")
-                                    self.ui.write_log("SYS: [LANG] Ignored non-EN/TA script drift — staying in English/Tamil.")
-                                    if self.session:
-                                        try:
-                                            asyncio.create_task(
-                                                self.session.send_client_content(
-                                                    turns={"parts": [{"text": "[LANGUAGE POLICY] The previous mic transcript looked like Hindi or another unsupported language due to noise. Do NOT reply in Hindi or any language other than English (default) or Tamil. Ask briefly in English to repeat if unclear."}]},
-                                                    turn_complete=False,
-                                                )
-                                            )
-                                        except Exception:
-                                            pass
-                                else:
+                                if not self._handle_disallowed_script_input(txt):
                                     in_buf.append(txt)
                                 self._last_user_speech = time.monotonic()
                                 if self._wake.enabled:

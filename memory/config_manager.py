@@ -158,6 +158,26 @@ def get_allowed_languages() -> list[str]:
     return ["en", "ta"]
 
 
+def get_ui_theme() -> str:
+    """Return persisted HUD theme preset name (default: 'neuron')."""
+    raw = load_api_keys().get("ui_theme")
+    if isinstance(raw, str) and raw.strip():
+        return raw.strip().lower().replace("_", "-")
+    return "neuron"
+
+
+def save_ui_theme(theme_name: str) -> None:
+    ensure_config_dir()
+    data: dict = {}
+    if CONFIG_FILE.exists():
+        try:
+            data = json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
+        except Exception:
+            data = {}
+    data["ui_theme"] = (theme_name or "neuron").strip().lower().replace("_", "-")
+    CONFIG_FILE.write_text(json.dumps(data, indent=4), encoding="utf-8")
+
+
 def get_plugin_enabled(plugin_name: str) -> bool:
     """Plugins are enabled by default the moment they're discovered (opt-out model)."""
     return load_api_keys().get("plugins_enabled", {}).get(plugin_name, True)

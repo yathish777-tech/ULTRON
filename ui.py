@@ -68,6 +68,7 @@ from gui.dynamic_island import DynamicIslandWidget
 from gui.neuron_reactor import NeuronReactorWidget, WaveformBarWidget
 from gui.neuron_theme import (
     ARC_CYAN_THEME,
+    HOLO_AMBER_THEME,
     NEURON_THEME,
     build_badge_stylesheet,
     build_button_stylesheet,
@@ -161,6 +162,17 @@ _HUE_LINKED = (
 _PALETTE_DEFAULTS: dict[str, str] = {k: getattr(C, k) for k in _HUE_LINKED}
 
 DEFAULT_UI_COLOR = _PALETTE_DEFAULTS["PRI"]
+
+
+def apply_ui_theme(theme_name: str) -> bool:
+    """Switch the active HUD palette to a named theme preset ('neuron', 'holo-amber', 'arc-cyan')."""
+    global _ACTIVE_THEME
+    t = get_theme(theme_name)
+    _ACTIVE_THEME = t
+    for key in _HUE_LINKED:
+        if key in t:
+            setattr(C, key, t[key])
+    return True
 
 
 def apply_ui_accent(accent_hex: str) -> bool:
@@ -969,23 +981,32 @@ class CustomizeOverlay(QWidget):
         clr_hdr.addWidget(_lbl("UI ACCENT COLOUR", 8, True, C.TEXT_DIM, Qt.AlignmentFlag.AlignLeft))
         clr_hdr.addStretch()
 
-        arc_btn = QPushButton("ARC-CYAN")
-        arc_btn.setFixedSize(70, 22)
+        holo_btn = QPushButton("HOLO")
+        holo_btn.setFixedSize(50, 22)
+        holo_btn.setFont(mono_font(7, bold=True))
+        holo_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        holo_btn.setStyleSheet(build_button_stylesheet(_ACTIVE_THEME, "ghost", radius=4, padding="0 6px"))
+        holo_btn.clicked.connect(lambda: self._select_preset("holo-amber", HOLO_AMBER_THEME["PRI"]))
+        clr_hdr.addWidget(holo_btn)
+
+        arc_btn = QPushButton("CYAN")
+        arc_btn.setFixedSize(50, 22)
         arc_btn.setFont(mono_font(7, bold=True))
         arc_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         arc_btn.setStyleSheet(build_button_stylesheet(_ACTIVE_THEME, "ghost", radius=4, padding="0 6px"))
-        arc_btn.clicked.connect(lambda: self._set_color(ARC_CYAN_THEME["PRI"]))
+        arc_btn.clicked.connect(lambda: self._select_preset("arc-cyan", ARC_CYAN_THEME["PRI"]))
         clr_hdr.addWidget(arc_btn)
 
         df_btn = QPushButton("NEURON")
-        df_btn.setFixedSize(64, 22)
+        df_btn.setFixedSize(62, 22)
         df_btn.setFont(mono_font(7, bold=True))
         df_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         df_btn.setStyleSheet(build_button_stylesheet(_ACTIVE_THEME, "primary", radius=4, padding="0 6px"))
-        df_btn.clicked.connect(lambda: self._set_color(DEFAULT_UI_COLOR))
+        df_btn.clicked.connect(lambda: self._select_preset("neuron", DEFAULT_UI_COLOR))
         clr_hdr.addWidget(df_btn)
         lay.addLayout(clr_hdr)
 
+        self._selected_theme = ""
         self._initial_color = (ui_color or DEFAULT_UI_COLOR).strip().lower()
         self._sel_color = self._initial_color
         self.on_preview = None
@@ -1027,6 +1048,13 @@ class CustomizeOverlay(QWidget):
         cancel_btn.clicked.connect(self._cancel)
         btn_row.addWidget(cancel_btn)
         lay.addLayout(btn_row)
+
+    def _select_preset(self, theme_name: str, pri_hex: str) -> None:
+        self._selected_theme = theme_name
+        self._set_color(pri_hex, update_wheel=True, preview=False)
+        w = self.window()
+        if hasattr(w, "set_theme"):
+            w.set_theme(theme_name, persist=False)
 
     def _set_color(self, hx: str, update_wheel: bool = True, preview: bool = True) -> None:
         self._sel_color = hx.strip().lower()
@@ -1656,8 +1684,11 @@ class MainWindow(QMainWindow):
         self._assistant_name: str = (_cfg.get("assistant_name") or "VISION").strip()
         _display = self._assistant_name.upper()
 
+        _ui_theme = (_cfg.get("ui_theme") or "neuron").strip().lower().replace("_", "-")
         _ui_color = (_cfg.get("ui_color") or "").strip()
-        if _ui_color and _ui_color.lower() != DEFAULT_UI_COLOR:
+        if _ui_theme in ("holo-amber", "arc-cyan"):
+            apply_ui_theme(_ui_theme)
+        elif _ui_color and _ui_color.lower() != DEFAULT_UI_COLOR:
             apply_ui_accent(_ui_color)
 
         self.setWindowTitle(f"{_display} — NEURON SYSTEMS")
@@ -1815,6 +1846,7 @@ class MainWindow(QMainWindow):
         self._update_wake_btn(self._wake_enabled)
         self._island_enabled = _gdie()
         self._update_island_btn(self._island_enabled)
+        self._update_theme_btn(_ACTIVE_THEME.get("NAME", "neuron"))
         if self._island_enabled:
             self._set_dynamic_island_visible(True, persist=False)
 
@@ -1934,6 +1966,10 @@ class MainWindow(QMainWindow):
     def closeEvent(self, event) -> None:
         self._force_end_ptt()
         self._cleanup_island()
+        if hasattr(self, "hud") and hasattr(self.hud, "stop"):
+            self.hud.stop()
+        if hasattr(self, "_waveform_bar") and hasattr(self._waveform_bar, "stop"):
+            self._waveform_bar.stop()
         if hasattr(self, "_wake_flash_tmr"):
             self._wake_flash_tmr.stop()
         app_inst = QApplication.instance()
@@ -2807,6 +2843,11 @@ class MainWindow(QMainWindow):
             return b
 
         _ubtn("⚙ Settings", "Customise Assistant, Owner Name & HUD Colour", self._open_customize)
+        self._util_theme_btn = _ubtn(
+            "◈ Theme: NEURON",
+            "Cycle HUD Theme (Neuron / Holo Amber / Arc Cyan)",
+            self._cycle_theme,
+        )
         _ubtn("🧩 Plugins", "Manage Loaded VISION Plugins", self._open_plugin_manager)
         _ubtn("📡 Remote", "Open Remote Dashboard QR Pairing", self._open_remote)
 
@@ -3074,6 +3115,55 @@ class MainWindow(QMainWindow):
         if hasattr(self, "_tray_island_act") and self._tray_island_act is not None:
             self._tray_island_act.setText("Hide Dynamic Island" if enabled else "Show Dynamic Island")
 
+    def set_theme(self, theme_name: str, persist: bool = True) -> bool:
+        """Switch HUD theme preset ('neuron', 'holo-amber', 'arc-cyan') at runtime."""
+        old = current_palette()
+        ok = apply_ui_theme(theme_name)
+        if not ok:
+            return False
+        retheme_all_widgets(old, current_palette())
+        resolved = _ACTIVE_THEME.get("NAME", "neuron")
+        self._update_theme_btn(resolved)
+        if persist:
+            try:
+                from memory.config_manager import save_ui_theme
+
+                save_ui_theme(resolved)
+            except Exception:
+                pass
+        return True
+
+    def _cycle_theme(self) -> None:
+        order = ("neuron", "holo-amber", "arc-cyan")
+        cur = _ACTIVE_THEME.get("NAME", "neuron")
+        nxt = order[(order.index(cur) + 1) % len(order)] if cur in order else "holo-amber"
+        if self.set_theme(nxt, persist=True):
+            self._log.append_log(f"SYS: HUD theme switched — {nxt.upper()}")
+
+    def _update_theme_btn(self, theme_name: str) -> None:
+        if hasattr(self, "_util_theme_btn"):
+            short = {
+                "neuron": "NEURON",
+                "holo-amber": "HOLO",
+                "arc-cyan": "CYAN",
+            }.get(theme_name, theme_name.upper())
+            self._util_theme_btn.setText(f"◈ Theme: {short}")
+            self._util_theme_btn.setStyleSheet(
+                build_button_stylesheet(
+                    _ACTIVE_THEME,
+                    "primary" if theme_name == "holo-amber" else "utility",
+                    radius=4,
+                    padding="0 7px",
+                )
+            )
+
+    def set_audio_level(self, rms: float) -> None:
+        """Thread-safe audio RMS update (0.0..1.0) for the reactor and waveform bar."""
+        if hasattr(self, "hud") and hasattr(self.hud, "set_audio_level"):
+            self.hud.set_audio_level(rms)
+        if hasattr(self, "_waveform_bar") and hasattr(self._waveform_bar, "set_audio_level"):
+            self._waveform_bar.set_audio_level(rms)
+
     def _island_take_screenshot(self) -> None:
         def _worker():
             try:
@@ -3141,11 +3231,21 @@ class MainWindow(QMainWindow):
             self._tray.setToolTip(f"{display} · NEURON SYSTEMS")
 
         color_changed = False
-        if ui_color:
+        selected_preset = getattr(self._customize_overlay, "_selected_theme", "")
+        if selected_preset in ("neuron", "holo-amber", "arc-cyan"):
+            self.set_theme(selected_preset, persist=True)
+            color_changed = True
+        elif ui_color:
             old = current_palette()
             if apply_ui_accent(ui_color):
                 retheme_all_widgets(old, current_palette())
                 color_changed = old["PRI"] != C.PRI
+                try:
+                    from memory.config_manager import save_ui_theme
+
+                    save_ui_theme("neuron")
+                except Exception:
+                    pass
 
         try:
             data = _read_full_config()
@@ -3398,6 +3498,7 @@ class MainWindow(QMainWindow):
                     getattr(self, "_util_autostart_btn", None),
                     getattr(self, "_util_island_btn", None),
                     getattr(self, "_util_wake_btn", None),
+                    getattr(self, "_util_theme_btn", None),
                 ):
                     btn.setStyleSheet(util_css)
         if hasattr(self, "_drawer_btn"):
@@ -3441,6 +3542,7 @@ class MainWindow(QMainWindow):
             self._update_wake_btn(self._wake_enabled)
         if hasattr(self, "_island_enabled"):
             self._update_island_btn(self._island_enabled)
+        self._update_theme_btn(theme.get("NAME", "neuron"))
         if self._island is not None:
             self._island.apply_theme(theme)
 
@@ -3644,3 +3746,11 @@ class VISIONUI:
     def stop_speaking(self) -> None:
         if not self.muted:
             self.set_state("LISTENING")
+
+    def set_theme(self, theme_name: str, persist: bool = True) -> bool:
+        """Switch the active HUD theme preset ('neuron', 'holo-amber', 'arc-cyan')."""
+        return self._win.set_theme(theme_name, persist=persist)
+
+    def set_audio_level(self, rms: float) -> None:
+        """Thread-safe audio RMS update (0.0..1.0) for the reactor and waveform bar."""
+        self._win.set_audio_level(rms)

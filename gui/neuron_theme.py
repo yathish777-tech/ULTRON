@@ -104,9 +104,42 @@ ARC_CYAN_THEME: dict[str, str] = {
     "FONT_MONO":      FONT_MONO_FAMILY,
 }
 
+# Holographic Amber Sphere HUD palette: dark obsidian canvas with warm gold/amber rings.
+HOLO_AMBER_THEME: dict[str, str] = {
+    "NAME":           "holo-amber",
+    "BG":             "#050508",
+    "DARK":           "#09070b",
+    "PANEL":          "#100c12",
+    "PANEL2":         "#17111a",
+    "PANEL_SURFACE":  "rgba(16, 12, 18, 222)",
+    "PANEL2_SURFACE": "rgba(23, 17, 26, 228)",
+    "BAR_BG":         "#1a130b",
+    "BORDER":         "#3a2810",
+    "BORDER_A":       "#573b16",
+    "BORDER_B":       "#7d551e",
+    "PRI":            "#ffb020",
+    "PRI_DIM":        "#ff7a00",
+    "PRI_GHO":        "#2b1c08",
+    "SYNAPSE":        "#8f5b18",
+    "GRID":           "#1e1509",
+    "ACC":            "#ff7a00",
+    "ACC2":           "#ffe39f",
+    "GREEN":          "#10b981",
+    "GREEN_D":        "#059669",
+    "RED":            "#ef4444",
+    "MUTED_C":        "#f43f5e",
+    "TEXT":           "#f6e5c8",
+    "TEXT_MED":       "#d4b27f",
+    "TEXT_DIM":       "#8c6f46",
+    "WHITE":          "#ffe39f",
+    "FONT_UI":        FONT_UI_FAMILY,
+    "FONT_MONO":      FONT_MONO_FAMILY,
+}
+
 THEMES: dict[str, dict[str, str]] = {
-    "neuron":   NEURON_THEME,
-    "arc-cyan": ARC_CYAN_THEME,
+    "neuron":     NEURON_THEME,
+    "arc-cyan":   ARC_CYAN_THEME,
+    "holo-amber": HOLO_AMBER_THEME,
 }
 
 HUE_LINKED_KEYS: tuple[str, ...] = (
@@ -248,7 +281,7 @@ def qcol(hex_color: str, alpha: int | None = None) -> QColor:
 
 def get_theme(name: str = DEFAULT_THEME_NAME) -> dict[str, str]:
     """Return a copy of the requested theme dictionary, falling back to 'arc-cyan' or 'neuron'."""
-    key = (name or DEFAULT_THEME_NAME).strip().lower()
+    key = (name or DEFAULT_THEME_NAME).strip().lower().replace("_", "-")
     base = THEMES.get(key) or THEMES.get("arc-cyan") or NEURON_THEME
     return dict(base)
 
@@ -340,6 +373,14 @@ def get_state_badge(
     """Return badge styling metadata for the current HUD state."""
     key = resolve_hud_state(state, muted=muted, speaking=speaking)
     badge = dict(STATE_BADGES.get(key, STATE_BADGES["STANDBY"]))
+    if theme and theme.get("NAME") == "holo-amber" and key not in ("MUTED", "ERROR"):
+        badge["core_accent"] = "#ffe39f" if key == "SPEAKING" else theme["PRI"]
+        badge["secondary"] = theme["PRI_DIM"]
+        badge["color"] = "#ffe39f" if key in ("SPEAKING", "PTT", "WAKE") else theme["PRI"]
+        badge["bg"] = "rgba(48, 30, 8, 215)"
+        badge["border"] = theme["PRI"] if key != "STANDBY" else theme["BORDER_B"]
+        badge["glow"] = theme["ACC2"]
+        return badge
     if theme and key in ("STANDBY", "LISTENING"):
         # Respect live custom accent shifts on primary cyan states.
         badge["core_accent"] = theme["PRI"]

@@ -8,6 +8,7 @@ and telemetry rail panels for the PyQt6 HUD.
 from .neuron_theme import (
     ARC_CYAN_THEME,
     DEFAULT_THEME_NAME,
+    HOLO_AMBER_THEME,
     NEURON_THEME,
     STATE_BADGES,
     THEMES,
@@ -43,6 +44,7 @@ __all__ = [
     "CircularGaugeWidget",
     "DEFAULT_THEME_NAME",
     "DynamicIslandWidget",
+    "HOLO_AMBER_THEME",
     "NEURON_THEME",
     "NetworkSparklineWidget",
     "NeuronPanelCard",
