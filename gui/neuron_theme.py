@@ -577,3 +577,137 @@ def build_dialog_stylesheet(theme: dict[str, str], class_name: str, radius: int 
         f"  border-radius: {radius}px;"
         f"}}"
     )
+
+
+# ── Phase 1: Centralized Design System Tokens & Unified State Machine ─────────
+
+SPACING_GRID_PX = 8
+
+DESIGN_TOKENS: dict[str, Any] = {
+    "spacing": {
+        "base": SPACING_GRID_PX,
+        "xs": 4,
+        "sm": 8,
+        "md": 16,
+        "lg": 24,
+        "xl": 32,
+    },
+    "radius": {
+        "chip": 4,
+        "sm": 6,
+        "md": 8,
+        "lg": 12,
+        "pill": 20,
+    },
+    "stroke": {
+        "hairline": 1.0,
+        "ring_thin": 1.2,
+        "ring_mid": 1.8,
+        "ring_bold": 2.6,
+        "arc_telemetry": 3.2,
+    },
+    "glow": {
+        "idle_alpha": 42,
+        "active_alpha": 108,
+        "speaking_alpha": 156,
+        "muted_alpha": 18,
+    },
+    "motion": {
+        "active_fps": 60,
+        "idle_fps": 15,
+        "active_interval_ms": 16,
+        "idle_interval_ms": 66,
+        "reduced_interval_ms": 120,
+        "attack": 0.42,
+        "release": 0.14,
+    },
+    "type_px": {
+        "min": 12,
+        "data": 12,
+        "body": 13,
+        "label": 12,
+        "title": 16,
+        "clock": 18,
+    },
+}
+
+HUD_STATES: tuple[str, ...] = ("idle", "listening", "thinking", "speaking", "muted", "error")
+
+SEMANTIC_COLORS: dict[str, str] = {
+    "normal": "#22d3ee",   # cyan
+    "warning": "#f59e0b",  # amber
+    "muted": "#ef4444",    # red
+    "error": "#ef4444",    # red
+    "success": "#10b981",  # green
+    "download": "#22d3ee", # cyan (network RX)
+    "upload": "#f59e0b",   # amber (network TX)
+}
+
+
+def get_semantic_colors(theme: dict[str, str] | None = None) -> dict[str, str]:
+    """Return theme-aware semantic color map (cyan=normal, amber=warning, red=muted/error, green=success)."""
+    t = theme or NEURON_THEME
+    return {
+        "normal": t.get("PRI", SEMANTIC_COLORS["normal"]),
+        "warning": t.get("ACC", SEMANTIC_COLORS["warning"]),
+        "muted": t.get("MUTED_C", SEMANTIC_COLORS["muted"]),
+        "error": t.get("RED", SEMANTIC_COLORS["error"]),
+        "success": t.get("GREEN", SEMANTIC_COLORS["success"]),
+        "download": SEMANTIC_COLORS["download"] if t.get("NAME") != "holo-amber" else "#22d3ee",
+        "upload": SEMANTIC_COLORS["upload"] if t.get("NAME") != "holo-amber" else "#f59e0b",
+    }
+
+
+def normalize_core_state(state: str, muted: bool = False, speaking: bool = False) -> str:
+    """
+    Canonical 6-state machine driving all core, waveform, and network animations:
+    'idle' | 'listening' | 'thinking' | 'speaking' | 'muted' | 'error'.
+    """
+    key = resolve_hud_state(state, muted=muted, speaking=speaking)
+    return {
+        "STANDBY": "idle",
+        "LISTENING": "listening",
+        "PTT": "listening",
+        "WAKE": "listening",
+        "THINKING": "thinking",
+        "PROCESSING": "thinking",
+        "SPEAKING": "speaking",
+        "MUTED": "muted",
+        "ERROR": "error",
+    }.get(key, "idle")
+
+
+def get_motion_interval_ms(
+    state: str,
+    muted: bool = False,
+    speaking: bool = False,
+    reduced_motion: bool = False,
+) -> int:
+    """Return adaptive QTimer interval: 60 FPS active, 15 FPS idle, slower when reduced_motion is on."""
+    motion = DESIGN_TOKENS["motion"]
+    if reduced_motion:
+        return int(motion["reduced_interval_ms"])
+    core = normalize_core_state(state, muted=muted, speaking=speaking)
+    if core in ("listening", "thinking", "speaking", "error"):
+        return int(motion["active_interval_ms"])
+    return int(motion["idle_interval_ms"])
+
+
+def get_type_px(role: str = "data") -> int:
+    """Return pixel size enforcing the 12px minimum floor."""
+    px_map = DESIGN_TOKENS["type_px"]
+    return max(int(px_map["min"]), int(px_map.get(role, px_map["data"])))
+
+
+def build_chip_stylesheet(badge: dict[str, Any], radius: int = 4) -> str:
+    """Compact header status chip stylesheet (avoids duplicating a giant muted banner)."""
+    return (
+        f"QLabel {{"
+        f"  color: {badge['color']};"
+        f"  background: {badge['bg']};"
+        f"  border: 1px solid {badge['border']};"
+        f"  border-radius: {radius}px;"
+        f"  padding: 2px 8px;"
+        f"  letter-spacing: 1px;"
+        f"}}"
+    )

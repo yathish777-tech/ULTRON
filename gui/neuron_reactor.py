@@ -32,14 +32,27 @@ from PyQt6.QtWidgets import (
 )
 
 from .neuron_theme import (
+    DESIGN_TOKENS,
     NEURON_THEME,
     build_badge_stylesheet,
     build_panel_stylesheet,
+    get_motion_interval_ms,
+    get_semantic_colors,
     get_state_badge,
     mono_font,
+    normalize_core_state,
     qcol,
     resolve_hud_state,
     ui_font,
+)
+
+_L3_MODULES: tuple[tuple[str, float], ...] = (
+    ("Voice", 150.0),
+    ("Vision", 210.0),
+    ("Memory", 30.0),
+    ("Plugins", -30.0),
+    ("Web", 90.0),
+    ("System", -90.0),
 )
 
 
@@ -101,8 +114,18 @@ class NeuronReactorWidget(QWidget):
         # Radial telemetry values
         self._cpu_pct = 0.0
         self._mem_pct = 0.0
+        self._gpu_pct = -1.0
         self._net_pct = 0.0
+        self._net_rx_kbps = 0.0
+        self._net_tx_kbps = 0.0
         self._net_label = "0KB/s"
+
+        # Phase 2 architectural core state
+        self._reduced_motion = False
+        self._static_cache: QPixmap | None = None
+        self._voice_bars: list[float] = [0.06] * 96
+        self._active_module: str = ""
+        self._module_pulses: dict[str, float] = {}
 
         # Audio RMS reactivity (0.0 .. 1.0)
         self._rms_raw = 0.0
@@ -177,12 +200,68 @@ class NeuronReactorWidget(QWidget):
     def set_theme(self, theme: dict[str, str]) -> None:
         self._theme = dict(theme)
         self._glow_cache.clear()
+        self._static_cache = None
         self.update()
 
-    def set_telemetry(self, cpu: float, mem: float, net_pct: float, net_label: str = "") -> None:
+    def set_reduced_motion(self, enabled: bool) -> None:
+        self._reduced_motion = bool(enabled)
+        self._sync_timer_interval()
+
+    def set_active_module(self, module_name: str) -> None:
+        """Highlight an L3 module node ('Voice', 'Vision', 'Memory', 'Plugins', 'Web', 'System')."""
+        self._active_module = (module_name or "").strip().title()
+        if self._active_module:
+            self._module_pulses[self._active_module] = 0.0
+
+    def pulse_module(self, module_name: str) -> None:
+        """Trigger a circuit pulse along an L3 module's orthogonal connector path."""
+        name = (module_name or "").strip().title()
+        if name:
+            self._module_pulses[name] = 0.0
+
+    def trigger_sonar_ripple(self) -> None:
+        """Spawn an expanding sonar ripple from the core (commands / network spikes)."""
+        fw = min(self.width(), self.height())
+        if len(self._pulses) < 5:
+            self._pulses.append(fw * 0.14)
+
+    def set_network_rates(self, rx_kbps: float, tx_kbps: float) -> None:
+        """Update real RX/TX speeds and fire sonar ripple on sharp network spikes."""
+        prev = self._net_rx_kbps + self._net_tx_kbps
+        self._net_rx_kbps = max(0.0, float(rx_kbps))
+        self._net_tx_kbps = max(0.0, float(tx_kbps))
+        cur = self._net_rx_kbps + self._net_tx_kbps
+        if cur > 250.0 and cur > max(120.0, prev * 2.2):
+            self.trigger_sonar_ripple()
+
+    def _sync_timer_interval(self) -> None:
+        if not hasattr(self, "_tmr"):
+            return
+        want = get_motion_interval_ms(
+            self.state,
+            muted=self.muted,
+            speaking=self.speaking,
+            reduced_motion=self._reduced_motion,
+        )
+        if self._tmr.interval() != want:
+            self._tmr.setInterval(want)
+
+    def resizeEvent(self, event) -> None:
+        self._static_cache = None
+        super().resizeEvent(event)
+
+    def set_telemetry(
+        self,
+        cpu: float,
+        mem: float,
+        net_pct: float,
+        net_label: str = "",
+        gpu: float = -1.0,
+    ) -> None:
         self._cpu_pct = max(0.0, min(100.0, float(cpu)))
         self._mem_pct = max(0.0, min(100.0, float(mem)))
         self._net_pct = max(0.0, min(100.0, float(net_pct)))
+        self._gpu_pct = float(gpu)
         if net_label:
             self._net_label = net_label
 
@@ -192,6 +271,12 @@ class NeuronReactorWidget(QWidget):
         if speaking is not None:
             self.speaking = speaking
         self.state = state
+        core = normalize_core_state(self.state, muted=self.muted, speaking=self.speaking)
+        if core in ("listening", "speaking"):
+            self._active_module = "Voice"
+        elif core == "idle" and self._active_module == "Voice":
+            self._active_module = ""
+        self._sync_timer_interval()
 
     def set_audio_level(self, rms: float) -> None:
         """Update normalized audio RMS level in [0.0, 1.0] (thread-safe float write)."""
@@ -501,6 +586,40 @@ class NeuronReactorWidget(QWidget):
             if pt[4] > 0
         ]
 
+        # Update L2 96-bar radial voice ring with attack/release smoothing
+        attack = float(DESIGN_TOKENS["motion"]["attack"])
+        release = float(DESIGN_TOKENS["motion"]["release"])
+        n_vb = len(self._voice_bars)
+        for i in range(n_vb):
+            if hud_state == "MUTED":
+                tgt = 0.03
+            elif hud_state == "SPEAKING":
+                env = 0.45 + 0.55 * abs(math.sin((i / n_vb) * math.pi * 6.0 + self._tick * 0.20))
+                tgt = min(1.0, 0.14 + (0.48 + rms_boost * 0.55) * env * random.uniform(0.7, 1.15))
+            elif hud_state in ("LISTENING", "PTT", "WAKE"):
+                wave = 0.5 + 0.5 * math.sin(i * 0.35 + self._tick * 0.18)
+                tgt = min(1.0, 0.08 + rms_boost * 0.85 * (0.45 + 0.55 * wave))
+            elif hud_state in ("THINKING", "PROCESSING"):
+                wave = 0.5 + 0.5 * math.sin(i * 0.26 - self._tick * 0.28)
+                tgt = 0.07 + 0.30 * wave
+            else:
+                tgt = 0.05 + 0.04 * (0.5 + 0.5 * math.sin(i * 0.25 + self._tick * 0.06))
+            cur = self._voice_bars[i]
+            coeff = attack if tgt > cur else release
+            self._voice_bars[i] = cur + (tgt - cur) * coeff
+
+        # Advance L3 module circuit pulses
+        if self._module_pulses:
+            finished = []
+            for m_name, pos in self._module_pulses.items():
+                nxt = pos + 0.045
+                if nxt >= 1.0:
+                    finished.append(m_name)
+                else:
+                    self._module_pulses[m_name] = nxt
+            for m_name in finished:
+                del self._module_pulses[m_name]
+
         # Advance traveling action-potential impulses along Bezier dendrites
         if hud_state != "MUTED":
             imp_spd_base = (
@@ -536,6 +655,53 @@ class NeuronReactorWidget(QWidget):
             self._impulses = next_imps
         self.update()
 
+    def _ensure_static_cache(self, w: int, h: int, t: dict[str, str]) -> QPixmap:
+        """Cache static L5 blueprint grid, corner brackets, and structural ticks."""
+        if (
+            self._static_cache is not None
+            and self._static_cache.width() == w
+            and self._static_cache.height() == h
+        ):
+            return self._static_cache
+
+        px = QPixmap(max(1, w), max(1, h))
+        px.fill(qcol(t["BG"]))
+        sp = QPainter(px)
+        sp.setRenderHint(QPainter.RenderHint.Antialiasing)
+
+        # L5 Blueprint grid (8px-aligned 32px major lines)
+        sp.setPen(QPen(qcol(t["GRID"], 120), 0.7))
+        for gx in range(0, w, 32):
+            sp.drawLine(gx, 0, gx, h)
+        for gy in range(0, h, 32):
+            sp.drawLine(0, gy, w, gy)
+
+        # Subtle center crosshair
+        cx, cy = w / 2.0, h / 2.0
+        sp.setPen(QPen(qcol(t["BORDER"], 110), 0.8))
+        sp.drawLine(QPointF(16.0, cy), QPointF(w - 16.0, cy))
+        sp.drawLine(QPointF(cx, 16.0), QPointF(cx, h - 16.0))
+
+        # Crisp corner brackets
+        margin = 14.0
+        bl = 20.0
+        sp.setPen(QPen(qcol(t["BORDER_B"], 205), 1.4))
+        for bx, by, dx, dy in (
+            (margin, margin, 1, 1),
+            (w - margin, margin, -1, 1),
+            (margin, h - margin, 1, -1),
+            (w - margin, h - margin, -1, -1),
+        ):
+            sp.drawLine(QPointF(bx, by), QPointF(bx + dx * bl, by))
+            sp.drawLine(QPointF(bx, by), QPointF(bx, by + dy * bl))
+
+        sp.setFont(mono_font(7))
+        sp.setPen(QPen(qcol(t["TEXT_DIM"], 155), 1))
+        sp.drawText(QRectF(margin + 6, margin + 4, 140, 14), Qt.AlignmentFlag.AlignLeft, "ARCH CORE · L1-L5")
+        sp.end()
+        self._static_cache = px
+        return px
+
     def paintEvent(self, _) -> None:
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
@@ -552,22 +718,17 @@ class NeuronReactorWidget(QWidget):
         fw = min(w, h)
         rms_boost = self._rms_smooth
 
-        # Deep backdrop + volumetric radial glow
-        p.fillRect(self.rect(), qcol(t["BG"]))
-        glow_alpha = (54 if is_holo else 38) if hud_state != "MUTED" else 16
+        # L5 Cached static blueprint backdrop
+        p.drawPixmap(0, 0, self._ensure_static_cache(w, h, t))
+
+        # Volumetric radial aura glow (only active when not muted)
+        glow_alpha = (52 if is_holo else 36) if hud_state != "MUTED" else 14
         glow_alpha = min(115, int(glow_alpha + rms_boost * 42))
-        bg_glow = QRadialGradient(QPointF(cx, cy), fw * 0.62)
+        bg_glow = QRadialGradient(QPointF(cx, cy), fw * 0.58)
         bg_glow.setColorAt(0.0, qcol(core_col, glow_alpha))
-        bg_glow.setColorAt(0.38, qcol(sec_col, glow_alpha // 2))
-        bg_glow.setColorAt(0.68, qcol(t["PANEL"], 90))
+        bg_glow.setColorAt(0.42, qcol(sec_col, glow_alpha // 2))
         bg_glow.setColorAt(1.0, qcol(t["BG"], 0))
         p.fillRect(self.rect(), QBrush(bg_glow))
-
-        # Subtle synaptic grid dots
-        p.setPen(QPen(qcol(t["GRID"], 160), 1))
-        for gx in range(16, w, 36):
-            for gy in range(16, h, 36):
-                p.drawPoint(gx, gy)
 
         # Subtle radiating synaptic filaments behind the sphere
         self._paint_synaptic_wings(p, cx, cy, float(w), float(h), float(fw), core_col, sec_col, hud_state)
@@ -592,8 +753,14 @@ class NeuronReactorWidget(QWidget):
         # Nested 3D-projected tilted orbital rings
         self._paint_3d_orbital_rings(p, cx, cy, sphere_r * 1.12, core_col, sec_col, hud_state)
 
-        # Outer radial telemetry arcs: CPU (top-left), MEM (top-right), NET (bottom)
+        # Outer radial telemetry arcs: L4 CPU, MEM, GPU, NET (with fixed bottom clearance)
         self._paint_radial_readouts(p, cx, cy, fw, t, core_col)
+
+        # L2 Voice ring: 96 radial audio-reactive bars
+        self._paint_l2_voice_ring(p, cx, cy, fw, core_col, sec_col, hud_state)
+
+        # L3 Module ring: Voice, Vision, Memory, Plugins, Web, System + orthogonal circuit paths
+        self._paint_l3_module_ring(p, cx, cy, float(w), float(h), float(fw), t, core_col, hud_state)
 
         # Layered flat HUD scanner arcs & perimeter degree ticks
         arc_specs = [
@@ -834,6 +1001,98 @@ class NeuronReactorWidget(QWidget):
             p.drawPixmap(int(head[0] - 7), int(head[1] - 7), spr_main if idx % 3 != 0 else spr_sec)
         p.setOpacity(1.0)
 
+    def _paint_l2_voice_ring(
+        self,
+        p: QPainter,
+        cx: float,
+        cy: float,
+        fw: float,
+        core_col: str,
+        sec_col: str,
+        hud_state: str,
+    ) -> None:
+        """L2 Voice ring: 96 radial bars driven by smoothed audio amplitude."""
+        r_base = fw * 0.232
+        max_len = fw * 0.068
+        n = len(self._voice_bars)
+        alpha = 70 if hud_state == "MUTED" else 195
+        for i, amp in enumerate(self._voice_bars):
+            ang = (i / n) * 2.0 * math.pi - math.pi / 2.0
+            ca, sa = math.cos(ang), math.sin(ang)
+            bar_len = max(2.0, amp * max_len)
+            col = core_col if (hud_state != "SPEAKING" or i % 2 == 0) else sec_col
+            p.setPen(QPen(qcol(col, int(alpha * (0.45 + 0.55 * amp))), 1.4))
+            p.drawLine(
+                QPointF(cx + r_base * ca, cy + r_base * sa),
+                QPointF(cx + (r_base + bar_len) * ca, cy + (r_base + bar_len) * sa),
+            )
+
+    def _paint_l3_module_ring(
+        self,
+        p: QPainter,
+        cx: float,
+        cy: float,
+        w: float,
+        h: float,
+        fw: float,
+        t: dict[str, str],
+        core_col: str,
+        hud_state: str,
+    ) -> None:
+        """L3 Module ring: 6 labeled nodes with orthogonal circuit paths to the core."""
+        if w < 380 or h < 300:
+            return
+        r_inner = fw * 0.255
+        r_outer_x = min(w * 0.41, fw * 0.62)
+        r_outer_y = min(h * 0.37, fw * 0.42)
+        sem = get_semantic_colors(t)
+        p.setFont(mono_font(7, bold=True))
+
+        for label, deg in _L3_MODULES:
+            rad = math.radians(deg)
+            ca, sa = math.cos(rad), math.sin(rad)
+            p0 = QPointF(cx + r_inner * ca, cy - r_inner * sa)
+            nx = cx + r_outer_x * ca
+            ny = cy - r_outer_y * sa
+            nx = max(46.0, min(w - 46.0, nx))
+            ny = max(24.0, min(h - 32.0, ny))
+            if label in ("Web", "System") and h < 340:
+                continue
+            elbow = QPointF((p0.x() + nx) * 0.5, ny)
+            node_pt = QPointF(nx, ny)
+
+            is_active = (label == self._active_module) or (label in self._module_pulses)
+            line_col = sem["normal"] if is_active else t["BORDER_A"]
+            line_alpha = 210 if is_active else 95
+
+            path = QPainterPath(p0)
+            path.lineTo(elbow)
+            path.lineTo(node_pt)
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.setPen(QPen(qcol(line_col, line_alpha), 1.3 if is_active else 0.9))
+            p.drawPath(path)
+
+            if label in self._module_pulses and hud_state != "MUTED":
+                pt_t = self._module_pulses[label]
+                if pt_t < 0.5:
+                    f = pt_t * 2.0
+                    px = p0.x() + (elbow.x() - p0.x()) * f
+                    py = p0.y() + (elbow.y() - p0.y()) * f
+                else:
+                    f = (pt_t - 0.5) * 2.0
+                    px = elbow.x() + (node_pt.x() - elbow.x()) * f
+                    py = elbow.y() + (node_pt.y() - elbow.y()) * f
+                spr = self._get_glow_sprite(core_col, 12)
+                p.drawPixmap(int(px - 6), int(py - 6), spr)
+
+            pill_w, pill_h = 56.0, 16.0
+            pill = QRectF(nx - pill_w / 2.0, ny - pill_h / 2.0, pill_w, pill_h)
+            p.setBrush(QBrush(qcol(t["PANEL2"], 225)))
+            p.setPen(QPen(qcol(core_col if is_active else t["BORDER_B"], 225 if is_active else 155), 1.0))
+            p.drawRoundedRect(pill, 4.0, 4.0)
+            p.setPen(QPen(qcol(t["WHITE"] if is_active else t["TEXT_MED"], 240), 1))
+            p.drawText(pill, Qt.AlignmentFlag.AlignCenter, label.upper())
+
     def _paint_radial_readouts(
         self,
         p: QPainter,
@@ -843,15 +1102,21 @@ class NeuronReactorWidget(QWidget):
         t: dict[str, str],
         core_col: str,
     ) -> None:
-        r_arc = fw * 0.462
+        """L4 Telemetry ring: segmented CPU, MEM, GPU, NET arcs with fixed bottom NET clearance."""
+        r_arc = fw * 0.432
         rect = QRectF(cx - r_arc, cy - r_arc, r_arc * 2.0, r_arc * 2.0)
+        sem = get_semantic_colors(t)
+        gpu_pct = self._gpu_pct if self._gpu_pct >= 0 else 0.0
+        gpu_lbl = f"GPU {self._gpu_pct:.0f}%" if self._gpu_pct >= 0 else "GPU N/A"
 
         readouts = [
-            (160, -56, self._cpu_pct, f"CPU {self._cpu_pct:.0f}%", t["PRI"], 132),
-            (76, -56, self._mem_pct, f"MEM {self._mem_pct:.0f}%", t["ACC2"], 48),
-            (-62, -56, self._net_pct, f"NET {self._net_label}", t["GREEN"], -90),
+            (158, -50, self._cpu_pct, f"CPU {self._cpu_pct:.0f}%", sem["normal"], 133),
+            (72, -50, self._mem_pct, f"MEM {self._mem_pct:.0f}%", sem["warning"], 47),
+            (-16, -42, gpu_pct, gpu_lbl, sem["normal"], -37),
+            (-64, -52, self._net_pct, f"NET {self._net_label}", sem["success"], -90),
         ]
 
+        h_lim = float(self.height())
         p.setFont(mono_font(7, bold=True))
         for start_deg, span_deg, pct, label, col_hex, mid_deg in readouts:
             track_pen = QPen(qcol(t["BORDER_A"], 150), 3.0)
@@ -862,18 +1127,19 @@ class NeuronReactorWidget(QWidget):
 
             if pct > 0.5:
                 fill_span = span_deg * (pct / 100.0)
-                fill_pen = QPen(qcol(col_hex, 220), 3.2)
+                fill_pen = QPen(qcol(col_hex, 225), 3.2)
                 fill_pen.setCapStyle(Qt.PenCapStyle.RoundCap)
                 p.setPen(fill_pen)
                 p.drawArc(rect, int(start_deg * 16), int(fill_span * 16))
 
             rad = math.radians(mid_deg)
-            lbl_r = r_arc + (24.0 if mid_deg != -90 else 16.0)
+            lbl_r = r_arc + (18.0 if mid_deg != -90 else 13.0)
             lx = cx + lbl_r * math.cos(rad)
             ly = cy - lbl_r * math.sin(rad)
-            p.setPen(QPen(qcol(col_hex, 230), 1))
+            ly = min(h_lim - 12.0, max(12.0, ly))
+            p.setPen(QPen(qcol(col_hex, 235), 1))
             p.drawText(
-                QRectF(lx - 44, ly - 8, 88, 16),
+                QRectF(lx - 48, ly - 8, 96, 16),
                 Qt.AlignmentFlag.AlignCenter,
                 label,
             )
@@ -970,34 +1236,48 @@ class NeuronReactorWidget(QWidget):
 
 
 class _WaveformCanvas(QWidget):
-    """Animated 36-bar reactive audio spectrum bar painted with QPainter."""
+    """Smooth, mirrored, 3-layer waveform with glow, gradient fade, and attack/release smoothing."""
+
+    _SAMPLES = 72
 
     def __init__(self, theme: dict[str, str], parent: QWidget | None = None):
         super().__init__(parent)
         self._theme = dict(theme)
         self._hud_state = "STANDBY"
-        self._tick = 0
-        self._rms = 0.0
-        self._bars = [0.15] * 36
-        self.setMinimumHeight(28)
+        self._reduced_motion = False
+        self._phase = 0.0
+        self._rms_raw = 0.0
+        self._rms_smooth = 0.0
+        self._amp = [0.06] * self._SAMPLES
+        self.setMinimumHeight(32)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
 
         self._tmr = QTimer(self)
         self._tmr.timeout.connect(self._step)
-        self._tmr.start(33)
+        self._tmr.start(get_motion_interval_ms(self._hud_state))
+
+    def _sync_interval(self) -> None:
+        want = get_motion_interval_ms(self._hud_state, reduced_motion=self._reduced_motion)
+        if self._tmr.interval() != want:
+            self._tmr.setInterval(want)
 
     def set_theme(self, theme: dict[str, str]) -> None:
         self._theme = dict(theme)
         self.update()
 
+    def set_reduced_motion(self, enabled: bool) -> None:
+        self._reduced_motion = bool(enabled)
+        self._sync_interval()
+
     def set_hud_state(self, hud_state: str) -> None:
         self._hud_state = hud_state
+        self._sync_interval()
 
     def set_audio_level(self, rms: float) -> None:
         try:
-            self._rms = max(0.0, min(1.0, float(rms)))
+            self._rms_raw = max(0.0, min(1.0, float(rms)))
         except (TypeError, ValueError):
-            self._rms = 0.0
+            self._rms_raw = 0.0
 
     def stop(self) -> None:
         if self._tmr.isActive():
@@ -1009,64 +1289,124 @@ class _WaveformCanvas(QWidget):
         super().hideEvent(event)
 
     def showEvent(self, event) -> None:
+        self._sync_interval()
         if not self._tmr.isActive():
-            self._tmr.start(33)
+            self._tmr.start()
         super().showEvent(event)
 
     def _step(self) -> None:
         win = self.window()
         if not self.isVisible() or (win is not None and win.isMinimized()):
             return
-        self._tick += 1
-        self._rms *= 0.88
-        n = len(self._bars)
-        st = self._hud_state
-        rms_b = self._rms * 0.45
+
+        core = normalize_core_state(self._hud_state)
+        attack = float(DESIGN_TOKENS["motion"]["attack"])
+        release = float(DESIGN_TOKENS["motion"]["release"])
+        coeff_r = attack if self._rms_raw > self._rms_smooth else release
+        self._rms_smooth += (self._rms_raw - self._rms_smooth) * coeff_r
+        self._rms_raw *= 0.86
+
+        spd = {
+            "idle": 0.06,
+            "listening": 0.14,
+            "thinking": 0.22,
+            "speaking": 0.20,
+            "muted": 0.0,
+            "error": 0.16,
+        }.get(core, 0.08)
+        self._phase += spd * (0.4 if self._reduced_motion else 1.0)
+
+        n = len(self._amp)
+        rms = self._rms_smooth
         for i in range(n):
-            if st == "MUTED":
-                target = 0.08
-            elif st == "SPEAKING":
-                env = 0.45 + 0.55 * math.sin((i / (n - 1)) * math.pi)
-                target = max(0.14, min(1.0, random.uniform(0.2, 1.0) * env + rms_b))
-            elif st in ("PTT", "WAKE"):
-                target = max(0.18, min(1.0, 0.42 + 0.38 * math.sin(self._tick * 0.25 + i * 0.45) + rms_b))
-            elif st == "LISTENING":
-                target = max(0.14, min(0.85, 0.30 + 0.24 * math.sin(self._tick * 0.14 + i * 0.5) + rms_b))
-            elif st in ("THINKING", "PROCESSING"):
-                wave = 0.5 + 0.5 * math.sin(self._tick * 0.28 - i * 0.38)
-                target = 0.18 + 0.65 * wave
-            elif st == "ERROR":
-                target = 0.2 + 0.5 * abs(math.sin(self._tick * 0.3 + i * 0.2))
-            else:  # STANDBY
-                target = 0.14 + 0.14 * math.sin(self._tick * 0.08 + i * 0.42)
-            self._bars[i] += (target - self._bars[i]) * 0.35
+            u = i / max(1, n - 1)
+            win_env = math.sin(u * math.pi) ** 1.15
+            if core == "muted":
+                target = 0.02
+            elif core == "speaking":
+                carrier = 0.55 + 0.45 * math.sin(u * 18.0 + self._phase * 2.1)
+                detail = 0.6 + 0.4 * math.sin(u * 34.0 - self._phase * 3.0)
+                target = max(0.08, min(1.0, (0.38 + rms * 0.68) * carrier * detail * win_env))
+            elif core == "listening":
+                wave = 0.55 + 0.45 * math.sin(u * 14.0 + self._phase * 1.6)
+                target = max(0.06, min(0.95, (0.14 + rms * 0.85) * wave * win_env))
+            elif core == "thinking":
+                pulse = math.exp(-((u - ((self._phase * 0.12) % 1.0)) * 6.5) ** 2)
+                target = 0.05 + 0.65 * pulse * win_env
+            elif core == "error":
+                target = (0.12 + 0.28 * abs(math.sin(u * 20.0 + self._phase * 2.4))) * win_env
+            else:  # idle
+                target = (0.08 + 0.06 * math.sin(u * 8.0 + self._phase)) * win_env
+
+            cur = self._amp[i]
+            c = attack if target > cur else release
+            self._amp[i] = cur + (target - cur) * c
         self.update()
 
+    def _build_mirrored_path(self, w: float, mid_y: float, max_h: float, scale: float) -> QPainterPath:
+        n = len(self._amp)
+        xs = [(i / max(1, n - 1)) * w for i in range(n)]
+        top_pts = [QPointF(xs[i], mid_y - self._amp[i] * max_h * scale) for i in range(n)]
+        bot_pts = [QPointF(xs[i], mid_y + self._amp[i] * max_h * scale) for i in range(n)]
+
+        path = QPainterPath(top_pts[0])
+        for i in range(1, n):
+            prev = top_pts[i - 1]
+            cur = top_pts[i]
+            mx = (prev.x() + cur.x()) * 0.5
+            path.quadTo(prev, QPointF(mx, (prev.y() + cur.y()) * 0.5))
+        path.lineTo(top_pts[-1])
+        for i in range(n - 1, 0, -1):
+            cur = bot_pts[i]
+            prev = bot_pts[i - 1]
+            mx = (cur.x() + prev.x()) * 0.5
+            path.quadTo(cur, QPointF(mx, (cur.y() + prev.y()) * 0.5))
+        path.lineTo(bot_pts[0])
+        path.closeSubpath()
+        return path
+
     def paintEvent(self, _) -> None:
+        from PyQt6.QtGui import QLinearGradient
+
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
 
         w, h = float(self.width()), float(self.height())
+        mid_y = h / 2.0
+        max_h = max(6.0, mid_y - 3.0)
         t = self._theme
+        core = normalize_core_state(self._hud_state)
+        sem = get_semantic_colors(t)
         badge = get_state_badge(self._hud_state, theme=t)
+
+        if core == "muted":
+            # Flat dim red baseline when muted
+            p.setPen(QPen(qcol(sem["muted"], 145), 1.4))
+            p.drawLine(QPointF(0.0, mid_y), QPointF(w, mid_y))
+            return
+
         col_main = badge["core_accent"]
         col_sec = badge["secondary"]
 
-        n = len(self._bars)
-        gap = 3.0
-        bar_w = max(2.0, (w - (n - 1) * gap) / n)
-        mid_y = h / 2.0
-        max_bar_h = max(6.0, h - 6.0)
+        # 3 mirrored layers (outer glow -> mid body -> crisp bright core)
+        layers = (
+            (1.00, col_sec, 48, 0.9),
+            (0.76, col_main, 92, 1.2),
+            (0.46, t["WHITE"], 145, 1.5),
+        )
+        for scale, col_hex, alpha, pen_w in layers:
+            path = self._build_mirrored_path(w, mid_y, max_h, scale)
+            grad = QLinearGradient(0.0, mid_y - max_h * scale, 0.0, mid_y + max_h * scale)
+            grad.setColorAt(0.0, qcol(col_hex, 18))
+            grad.setColorAt(0.5, qcol(col_hex, alpha))
+            grad.setColorAt(1.0, qcol(col_hex, 18))
+            p.setBrush(QBrush(grad))
+            p.setPen(QPen(qcol(col_hex, min(230, alpha + 55)), pen_w))
+            p.drawPath(path)
 
-        p.setPen(Qt.PenStyle.NoPen)
-        for i, amp in enumerate(self._bars):
-            bh = max(3.0, amp * max_bar_h)
-            x = i * (bar_w + gap)
-            y = mid_y - bh / 2.0
-            color = col_main if (self._hud_state != "SPEAKING" or i % 2 == 0) else col_sec
-            alpha = 115 if self._hud_state == "MUTED" else int(145 + 100 * amp)
-            p.setBrush(QBrush(qcol(color, alpha)))
-            p.drawRoundedRect(QRectF(x, y, bar_w, bh), 1.5, 1.5)
+        # Crisp center axis hairline
+        p.setPen(QPen(qcol(col_main, 90), 0.8))
+        p.drawLine(QPointF(0.0, mid_y), QPointF(w, mid_y))
 
 
 class WaveformBarWidget(QFrame):
@@ -1080,7 +1420,7 @@ class WaveformBarWidget(QFrame):
         self._theme = dict(theme or NEURON_THEME)
         self._hud_state = "STANDBY"
         self.setObjectName("NeuronWaveformBar")
-        self.setFixedHeight(58)
+        self.setFixedHeight(60)
 
         lay = QHBoxLayout(self)
         lay.setContentsMargins(12, 8, 12, 8)
@@ -1123,6 +1463,9 @@ class WaveformBarWidget(QFrame):
 
     def set_audio_level(self, rms: float) -> None:
         self._canvas.set_audio_level(rms)
+
+    def set_reduced_motion(self, enabled: bool) -> None:
+        self._canvas.set_reduced_motion(enabled)
 
     def stop(self) -> None:
         self._canvas.stop()

@@ -176,6 +176,8 @@ class SystemMetricsCollector:
 
         self._disk_path = disk_path or (Path.home().anchor or "/")
         self._net_history: deque[float] = deque([0.0] * history_len, maxlen=history_len)
+        self._net_rx_history: deque[float] = deque([0.0] * 40, maxlen=40)
+        self._net_tx_history: deque[float] = deque([0.0] * 40, maxlen=40)
         self._lock = threading.Lock()
         self._last_net = self._safe_net_io()
         self._last_net_t = time.monotonic()
@@ -260,6 +262,8 @@ class SystemMetricsCollector:
             self.net_rx_kbps = float(rx_kbps)
             self.net_tx_kbps = float(tx_kbps)
             self._net_history.append(float(rx_kbps + tx_kbps))
+            self._net_rx_history.append(float(rx_kbps))
+            self._net_tx_history.append(float(tx_kbps))
             self.gpu = float(gpu)
             self.tmp = float(tmp)
             self.uptime_hm = (up_h, up_m)
@@ -341,6 +345,8 @@ class SystemMetricsCollector:
                 "net_rx_kbps": self.net_rx_kbps,
                 "net_tx_kbps": self.net_tx_kbps,
                 "net_history": list(self._net_history),
+                "net_rx_history": list(self._net_rx_history),
+                "net_tx_history": list(self._net_tx_history),
                 "gpu":         self.gpu,
                 "tmp":         self.tmp,
                 "uptime_hm":   self.uptime_hm,
@@ -668,61 +674,60 @@ class WindowsPanelWidget(NeuronPanelCard):
 
 
 class _SparklineCanvas(QWidget):
-    """QPainter canvas for the live network throughput sparkline."""
+    """QPainter dual smooth area graph for download (cyan) & upload (amber) 60s history."""
 
     def __init__(self, theme: dict[str, str], parent: QWidget | None = None):
         super().__init__(parent)
         self._theme = dict(theme)
-        self._samples: list[float] = [0.0] * 36
-        self.setFixedHeight(44)
+        self._rx_samples: list[float] = [0.0] * 40
+        self._tx_samples: list[float] = [0.0] * 40
+        self.setFixedHeight(52)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
 
     def set_samples(self, samples: list[float]) -> None:
-        self._samples = list(samples) if samples else [0.0] * 36
+        self._rx_samples = list(samples) if samples else [0.0] * 40
+        self._tx_samples = [0.0] * len(self._rx_samples)
+        self.update()
+
+    def set_dual_samples(self, rx: list[float], tx: list[float]) -> None:
+        self._rx_samples = list(rx) if rx else [0.0] * 40
+        self._tx_samples = list(tx) if tx else [0.0] * len(self._rx_samples)
         self.update()
 
     def apply_theme(self, theme: dict[str, str]) -> None:
         self._theme = dict(theme)
         self.update()
 
-    def paintEvent(self, _) -> None:
-        p = QPainter(self)
-        p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        w, h = float(self.width()), float(self.height())
-        t = self._theme
-
-        p.setBrush(QBrush(qcol(t["PANEL2"], 180)))
-        p.setPen(QPen(qcol(t["BORDER"]), 1))
-        p.drawRoundedRect(QRectF(0.5, 0.5, w - 1, h - 1), 4, 4)
-
-        # Horizontal reference gridlines
-        p.setPen(QPen(qcol(t["GRID"], 170), 1))
-        for frac in (0.33, 0.66):
-            y = h * frac
-            p.drawLine(QPointF(2, y), QPointF(w - 2, y))
-
-        data = self._samples
+    def _draw_series(
+        self,
+        p: QPainter,
+        data: list[float],
+        peak: float,
+        color_hex: str,
+        pad_x: float,
+        pad_y: float,
+        w: float,
+        h: float,
+        fill_alpha: int,
+    ) -> None:
         if len(data) < 2:
             return
-
-        peak = max(max(data), 16.0)  # floor scale at 16 KB/s so idle stays flat & clean
-        pad_x = 4.0
-        pad_y = 5.0
         usable_w = max(1.0, w - pad_x * 2)
         usable_h = max(1.0, h - pad_y * 2)
-
-        pts: list[QPointF] = []
         n = len(data)
-        for i, val in enumerate(data):
-            x = pad_x + (i / (n - 1)) * usable_w
-            norm = min(1.0, max(0.0, val / peak))
-            y = (h - pad_y) - norm * usable_h
-            pts.append(QPointF(x, y))
-
-        line_path = QPainterPath()
-        line_path.moveTo(pts[0])
-        for pt in pts[1:]:
-            line_path.lineTo(pt)
+        pts = [
+            QPointF(
+                pad_x + (i / (n - 1)) * usable_w,
+                (h - pad_y) - min(1.0, max(0.0, val / peak)) * usable_h,
+            )
+            for i, val in enumerate(data)
+        ]
+        line_path = QPainterPath(pts[0])
+        for i in range(1, n):
+            prev, cur = pts[i - 1], pts[i]
+            mx = (prev.x() + cur.x()) * 0.5
+            line_path.quadTo(prev, QPointF(mx, (prev.y() + cur.y()) * 0.5))
+        line_path.lineTo(pts[-1])
 
         fill_path = QPainterPath(line_path)
         fill_path.lineTo(QPointF(pts[-1].x(), h - 2))
@@ -730,21 +735,41 @@ class _SparklineCanvas(QWidget):
         fill_path.closeSubpath()
 
         grad = QLinearGradient(0, pad_y, 0, h)
-        grad.setColorAt(0.0, qcol(t["PRI"], 90))
-        grad.setColorAt(1.0, qcol(t["PRI"], 8))
+        grad.setColorAt(0.0, qcol(color_hex, fill_alpha))
+        grad.setColorAt(1.0, qcol(color_hex, 6))
         p.fillPath(fill_path, QBrush(grad))
-
-        p.setPen(QPen(qcol(t["PRI"]), 1.6))
+        p.setPen(QPen(qcol(color_hex), 1.5))
         p.setBrush(Qt.BrushStyle.NoBrush)
         p.drawPath(line_path)
 
-        # Highlight newest sample point
-        last = pts[-1]
-        p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(QBrush(qcol(t["PRI"], 100)))
-        p.drawEllipse(last, 4.0, 4.0)
-        p.setBrush(QBrush(qcol(t["WHITE"])))
-        p.drawEllipse(last, 2.0, 2.0)
+    def paintEvent(self, _) -> None:
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        w, h = float(self.width()), float(self.height())
+        t = self._theme
+
+        p.setBrush(QBrush(qcol(t["PANEL2"], 185)))
+        p.setPen(QPen(qcol(t["BORDER"]), 1))
+        p.drawRoundedRect(QRectF(0.5, 0.5, w - 1, h - 1), 4, 4)
+
+        p.setPen(QPen(qcol(t["GRID"], 170), 1))
+        for frac in (0.33, 0.66):
+            y = h * frac
+            p.drawLine(QPointF(2, y), QPointF(w - 2, y))
+
+        raw_peak = max(
+            max(self._rx_samples) if self._rx_samples else 0.0,
+            max(self._tx_samples) if self._tx_samples else 0.0,
+        )
+        peak = max(raw_peak, 16.0)
+        # Upload (amber) behind download (cyan)
+        self._draw_series(p, self._tx_samples, peak, "#f59e0b", 4.0, 6.0, w, h, 52)
+        self._draw_series(p, self._rx_samples, peak, "#22d3ee", 4.0, 6.0, w, h, 78)
+
+        pk_lbl = f"PK {raw_peak / 1024.0:.1f}M" if raw_peak >= 1024.0 else f"PK {raw_peak:.0f}K"
+        p.setFont(mono_font(7))
+        p.setPen(QPen(qcol(t["TEXT_DIM"], 210), 1))
+        p.drawText(QRectF(w - 64, 2, 60, 12), Qt.AlignmentFlag.AlignRight, pk_lbl)
 
 
 class NetworkSparklineWidget(NeuronPanelCard):
@@ -780,18 +805,21 @@ class NetworkSparklineWidget(NeuronPanelCard):
         tx = float(snap.get("net_tx_kbps", 0.0))
         history = snap.get("net_history") or []
 
+        rx_hist = snap.get("net_rx_history") or history
+        tx_hist = snap.get("net_tx_history") or []
+
         total_str = f"{net_mb * 1024.0:.0f} KB/s" if net_mb < 1.0 else f"{net_mb:.1f} MB/s"
         self.set_meta(total_str, self._theme["PRI"])
         self._rx_lbl.setText(f"↓ {self._fmt_rate_kbps(rx)}")
         self._tx_lbl.setText(f"↑ {self._fmt_rate_kbps(tx)}")
-        self._canvas.set_samples(history)
+        self._canvas.set_dual_samples(rx_hist, tx_hist)
 
     def apply_theme(self, theme: dict[str, str]) -> None:
         super().apply_theme(theme)
         if hasattr(self, "_canvas"):
             self._canvas.apply_theme(theme)
-            self._rx_lbl.setStyleSheet(f"color: {theme['PRI']}; background: transparent; border: none;")
-            self._tx_lbl.setStyleSheet(f"color: {theme['ACC2']}; background: transparent; border: none;")
+            self._rx_lbl.setStyleSheet("color: #22d3ee; background: transparent; border: none;")
+            self._tx_lbl.setStyleSheet("color: #f59e0b; background: transparent; border: none;")
 
 
 class TasksPanelWidget(NeuronPanelCard):

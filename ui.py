@@ -71,6 +71,7 @@ from gui.neuron_theme import (
     HOLO_AMBER_THEME,
     NEURON_THEME,
     build_badge_stylesheet,
+    build_chip_stylesheet,
     build_button_stylesheet,
     build_dialog_stylesheet,
     build_input_stylesheet,
@@ -1847,6 +1848,15 @@ class MainWindow(QMainWindow):
         self._island_enabled = _gdie()
         self._update_island_btn(self._island_enabled)
         self._update_theme_btn(_ACTIVE_THEME.get("NAME", "neuron"))
+        try:
+            from memory.config_manager import get_reduced_motion as _grm
+
+            self._reduced_motion = _grm()
+        except Exception:
+            self._reduced_motion = False
+        self.hud.set_reduced_motion(self._reduced_motion)
+        self._waveform_bar.set_reduced_motion(self._reduced_motion)
+        self._update_motion_btn(self._reduced_motion)
         if self._island_enabled:
             self._set_dynamic_island_visible(True, persist=False)
 
@@ -2448,9 +2458,18 @@ class MainWindow(QMainWindow):
             self._tasks_panel.update_tasks(self._collect_active_tasks())
 
         net_mb = float(snap.get("net", 0.0))
+        net_rx = float(snap.get("net_rx_kbps", 0.0))
+        net_tx = float(snap.get("net_tx_kbps", 0.0))
         net_str = f"{net_mb * 1024:.0f}KB/s" if net_mb < 1.0 else f"{net_mb:.1f}MB/s"
         net_pct = min(100.0, net_mb * 10.0)
-        self.hud.set_telemetry(snap.get("cpu", 0.0), snap.get("mem", 0.0), net_pct, net_str)
+        self.hud.set_telemetry(
+            snap.get("cpu", 0.0),
+            snap.get("mem", 0.0),
+            net_pct,
+            net_str,
+            gpu=float(snap.get("gpu", -1.0)),
+        )
+        self.hud.set_network_rates(net_rx, net_tx)
 
     def _build_header(self) -> QWidget:
         w = QWidget()
@@ -2493,11 +2512,11 @@ class MainWindow(QMainWindow):
         left_wrap.addStretch(1)
         lay.addLayout(left_wrap, stretch=1)
 
-        # Center: Geometrically centered bracketed HUD state badge
-        self._header_badge = QLabel("[ STANDBY ]")
-        self._header_badge.setFont(mono_font(9, bold=True))
+        # Center: Compact header status chip (keeps muted status understated)
+        self._header_badge = QLabel("STANDBY")
+        self._header_badge.setFont(mono_font(7, bold=True))
         self._header_badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self._header_badge.setMinimumWidth(156)
+        self._header_badge.setMinimumWidth(96)
         lay.addWidget(self._header_badge, stretch=0)
 
         # Right: Live clock + date
@@ -2866,6 +2885,7 @@ class MainWindow(QMainWindow):
         _ubtn("📋 Clips", "Open Clipboard History (All Paste)", self._open_clipboard_history)
         self._util_island_btn = _ubtn("🏝 Island: OFF", "Toggle Movable Dynamic Island HUD", self._toggle_dynamic_island, enabled=True)
         self._util_wake_btn = _ubtn("🎙 Wake: OFF", "Toggle 'Hey VISION' / 'Hi VISION' wake word", self._toggle_wake, enabled=True)
+        self._util_motion_btn = _ubtn("◌ Motion", "Toggle Reduced Motion Mode", self._toggle_reduced_motion, enabled=True)
         _ubtn("⛶", "Toggle Fullscreen [F11]", self._toggle_fullscreen)
         _ubtn("—", "Minimize Window", self.showMinimized)
 
@@ -3172,6 +3192,33 @@ class MainWindow(QMainWindow):
                 )
             )
 
+    def _toggle_reduced_motion(self) -> None:
+        self._reduced_motion = not getattr(self, "_reduced_motion", False)
+        self.hud.set_reduced_motion(self._reduced_motion)
+        self._waveform_bar.set_reduced_motion(self._reduced_motion)
+        self._update_motion_btn(self._reduced_motion)
+        try:
+            from memory.config_manager import save_reduced_motion
+
+            save_reduced_motion(self._reduced_motion)
+        except Exception:
+            pass
+        self._log.append_log(
+            f"SYS: Reduced motion {'enabled' if self._reduced_motion else 'disabled'}."
+        )
+
+    def _update_motion_btn(self, enabled: bool) -> None:
+        if hasattr(self, "_util_motion_btn"):
+            self._util_motion_btn.setText("◌ Calm" if enabled else "◌ Motion")
+            self._util_motion_btn.setStyleSheet(
+                build_button_stylesheet(
+                    _ACTIVE_THEME,
+                    "amber" if enabled else "utility",
+                    radius=4,
+                    padding="0 6px",
+                )
+            )
+
     def set_audio_level(self, rms: float) -> None:
         """Thread-safe audio RMS update (0.0..1.0) for the reactor and waveform bar."""
         if hasattr(self, "hud") and hasattr(self.hud, "set_audio_level"):
@@ -3335,11 +3382,12 @@ class MainWindow(QMainWindow):
         self._position_clipboard_panel()
 
     def _position_clipboard_panel(self) -> None:
+        """Dock clipboard toast in the bottom-right corner so it never covers the news panel."""
         cw = self.centralWidget()
-        pw = ClipboardPanel._W
+        pw = min(ClipboardPanel._W, max(260, cw.width() - 32))
         ph = self._clipboard_panel.sizeHint().height() or ClipboardPanel._H
-        x = (cw.width() - pw) // 2
-        y = cw.height() - ph - 42
+        x = max(12, cw.width() - pw - 16)
+        y = max(64, cw.height() - ph - 48)
         self._clipboard_panel.setGeometry(x, y, pw, ph)
         self._clipboard_panel.raise_()
 
@@ -3475,7 +3523,7 @@ class MainWindow(QMainWindow):
 
         badge = get_state_badge(state, muted=self._muted, speaking=speaking, theme=_ACTIVE_THEME)
         self._header_badge.setText(badge["bracketed"])
-        self._header_badge.setStyleSheet(build_badge_stylesheet(badge, radius=5))
+        self._header_badge.setStyleSheet(build_chip_stylesheet(badge, radius=4))
         if self._island is not None:
             self._island.set_state(state, muted=self._muted, speaking=speaking)
 
@@ -3521,6 +3569,7 @@ class MainWindow(QMainWindow):
                     getattr(self, "_util_island_btn", None),
                     getattr(self, "_util_wake_btn", None),
                     getattr(self, "_util_theme_btn", None),
+                    getattr(self, "_util_motion_btn", None),
                 ):
                     btn.setStyleSheet(util_css)
         if hasattr(self, "_drawer_btn"):
