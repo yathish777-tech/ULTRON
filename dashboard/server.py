@@ -779,6 +779,17 @@ class DashboardServer:
                     status_code=503,
                 )
 
+        @app.get("/api/storage")
+        async def storage_status_ep(req: Request):
+            if not _auth(req):
+                return JSONResponse({"error": "Unauthorized"}, status_code=401)
+            try:
+                from gui.telemetry_panels import collect_storage_drives
+
+                return JSONResponse({"drives": collect_storage_drives()})
+            except Exception as exc:
+                return JSONResponse({"error": str(exc)}, status_code=500)
+
         @app.get("/api/files")
         async def list_files(req: Request):
             if not _auth(req):

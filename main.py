@@ -71,6 +71,7 @@ from actions.screen_doctor     import analyze_active_screen
 from actions.git_copilot       import git_repo_status
 from actions.app_volume        import list_audio_apps, mute_app, set_app_volume
 from actions.doc_reader        import read_document
+from gui.telemetry_panels      import format_storage_summary
 from actions.youtube_video     import youtube_video
 from actions.desktop           import desktop_control
 from actions.browser_control   import browser_control
@@ -569,6 +570,21 @@ TOOL_DECLARATIONS = [
                 "watch_id":       {"type": "STRING", "description": "Watch ID for action='cancel'"}
             },
             "required": ["action"]
+        }
+    },
+    {
+        "name": "storage_status",
+        "description": (
+            "Check live disk storage capacity and free space across all mounted drives or a specific drive letter. "
+            "Triggers in English & Tamil: 'check my storage', 'how much space is left on C drive', "
+            "'D drive-la evlo space irukku'."
+        ),
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "drive": {"type": "STRING", "description": "Optional drive letter (e.g. 'C', 'D:') or volume label"}
+            },
+            "required": []
         }
     },
     {
@@ -1946,6 +1962,13 @@ class VISIONLive:
                         if ws
                         else "No active watches."
                     )
+
+            elif name == "storage_status":
+                drv = args.get("drive")
+                result = await loop.run_in_executor(
+                    None,
+                    lambda: format_storage_summary(drive=drv),
+                )
 
             elif name == "shutdown_VISION":
                 self.ui.write_log("SYS: Shutdown requested.")
