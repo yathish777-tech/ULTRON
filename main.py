@@ -85,10 +85,14 @@ from memory.config_manager     import (
     get_brief_enabled,
     get_ptt_global_hotkey,
     get_wake_enabled,
+    get_water_reminder_enabled,
+    save_water_reminder_enabled,
 )
+from memory.task_history       import record_task
 from core.plugin_loader        import discover_plugins
 from core.hotkeys              import GlobalPTTHotkey
 from core.wake_word            import LocalWakeEngine, WakeWordController
+from core.water_reminder       import WaterReminderScheduler
 from core.autostart            import SingleInstanceLock, focus_existing_window
 
 def get_base_dir():
@@ -260,8 +264,10 @@ TOOL_DECLARATIONS = [
         "parameters": {
             "type": "OBJECT",
             "properties": {
-                "app_name":  {"type": "STRING", "description": "AI app: gemini, chatgpt, or claude"},
-                "chat_name": {"type": "STRING", "description": "Optional conversation/chat title to search in the sidebar"}
+                "app_name":        {"type": "STRING", "description": "AI app: gemini, chatgpt, or claude"},
+                "chat_name":       {"type": "STRING", "description": "Optional conversation/chat/notebook title to search in the sidebar"},
+                "paste_clipboard": {"type": "BOOLEAN", "description": "True to focus the prompt box and paste the current clipboard contents"},
+                "paste_text":      {"type": "STRING", "description": "Optional text to paste into the prompt box"}
             },
             "required": ["app_name"]
         }
@@ -310,6 +316,33 @@ TOOL_DECLARATIONS = [
                 "confirm":               {"type": "BOOLEAN", "description": "True only after explicit user confirmation"}
             },
             "required": []
+        }
+    },
+    {
+        "name": "water_reminder",
+        "description": (
+            "Turn on, turn off, or check the hourly water reminder (default 3600s / 1 hour). "
+            "Use for 'turn on water reminder', 'turn off water reminder', or 'தண்ணீர் நினைவூட்டல்'."
+        ),
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "status": {"type": "STRING", "description": "on | off | status"}
+            },
+            "required": ["status"]
+        }
+    },
+    {
+        "name": "set_island_size",
+        "description": (
+            "Switch the Dynamic Island HUD pill size between 'small', 'medium', and 'large'."
+        ),
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "mode": {"type": "STRING", "description": "small | medium | large"}
+            },
+            "required": ["mode"]
         }
     },
     {
@@ -764,6 +797,17 @@ class VISIONLive:
         if hasattr(self.ui, "set_global_ptt_hint"):
             self.ui.set_global_ptt_hint(self._global_ptt.display)
         self._global_ptt.start()
+        def _on_water_remind(msg: str) -> None:
+            self.ui.write_log(f"VISION: {msg}")
+            if hasattr(self.ui, "show_island_toast"):
+                self.ui.show_island_toast(msg)
+        self._water_reminder = WaterReminderScheduler(
+            interval_s=3600.0,
+            enabled=get_water_reminder_enabled(),
+            on_remind=_on_water_remind,
+            logger=lambda m: (print(m), self.ui.write_log(f"SYS: {m}")),
+        )
+        self._water_reminder.start()
         self._turn_done_event: asyncio.Event | None = None
         self._dashboard     = None
         self._briefing_sent    = False          # morning briefing fires once per process
@@ -1256,6 +1300,28 @@ class VISIONLive:
                 else:
                     result = "Specify action (add/remove/list) and a topic."
 
+            elif name == "water_reminder":
+                st = str(args.get("status", "status")).strip().lower()
+                if st in ("on", "enable", "enabled", "start"):
+                    self._water_reminder.set_enabled(True)
+                    save_water_reminder_enabled(True)
+                    result = "Hourly water reminder turned on (every 1 hour)."
+                elif st in ("off", "disable", "disabled", "stop"):
+                    self._water_reminder.set_enabled(False)
+                    save_water_reminder_enabled(False)
+                    result = "Hourly water reminder turned off."
+                else:
+                    snap = self._water_reminder.snapshot()
+                    result = f"Water reminder is {'ON' if snap['enabled'] else 'OFF'} (interval {int(snap['interval_s'])}s)."
+
+            elif name == "set_island_size":
+                mode = str(args.get("mode", "medium")).strip().lower()
+                if hasattr(self.ui, "set_island_mode"):
+                    resolved = self.ui.set_island_mode(mode)
+                    result = f"Dynamic Island set to {resolved} mode."
+                else:
+                    result = "Dynamic Island controls are unavailable."
+
             elif name == "shutdown_VISION":
                 self.ui.write_log("SYS: Shutdown requested.")
                 async def _do_shutdown():
@@ -1287,6 +1353,19 @@ class VISIONLive:
             result = f"Tool '{name}' failed: {e}"
             traceback.print_exc()
             self.speak_error(name, e)
+
+        # Persist Task History status ('Complete' / 'Not Complete')
+        try:
+            res_lc = str(result).strip().lower()
+            is_fail = (
+                res_lc.startswith(("tool '", "unknown tool", "unknown action", "error:", "failed", "could not"))
+                or "unavailable" in res_lc[:40]
+            )
+            record_task(name, "Not Complete" if is_fail else "Complete", detail=str(result)[:100])
+            if hasattr(self.ui, "refresh_task_history"):
+                self.ui.refresh_task_history()
+        except Exception:
+            pass
 
         if not self.ui.muted:
             self.ui.set_state("LISTENING")
@@ -2076,6 +2155,13 @@ def main(argv: list[str] | None = None):
                 print("\n[VISION] Shutting down...")
             finally:
                 VISION._global_ptt.stop()
+                VISION._water_reminder.stop()
+                try:
+                    import plugins.whatsapp_monitor as _wm
+
+                    _wm.stop_monitoring()
+                except Exception:
+                    pass
 
         threading.Thread(target=runner, daemon=True).start()
         ui.root.mainloop()

@@ -24,19 +24,25 @@ class WhatsAppDesktopController:
         root = auto.GetRootControl()
         for win in root.GetChildren():
             try:
-                name = win.Name
+                name = (win.Name or "")
                 pid = win.ProcessId
                 proc_name = psutil.Process(pid).name()
-                if "WhatsApp" in proc_name or "WhatsApp" in name:
+                if "whatsapp" in proc_name.lower() or "whatsapp" in name.lower():
                     self.window = win
                     break
-            except:
+            except Exception:
                 continue
 
         if self.window and self.window.Exists(0, 0):
             try:
+                from actions.open_app import focus_existing_app_window
+
+                focus_existing_app_window("whatsapp")
+            except Exception:
+                pass
+            try:
                 self.window.SetActive()
-                time.sleep(0.3)
+                time.sleep(0.35)
             except Exception:
                 pass
             self.log("WhatsApp detected and focused.")
@@ -261,30 +267,125 @@ class WhatsAppDesktopController:
             return False
         return True
 
+    def _focus_window_reliable(self):
+        """Bring WhatsApp Desktop reliably to foreground before UIA/click actions."""
+        try:
+            if self.window is not None and isinstance(getattr(self.window, "ControlTypeName", None), str):
+                from actions.open_app import focus_existing_app_window
+
+                focus_existing_app_window("whatsapp")
+        except Exception:
+            pass
+        try:
+            if self.window is not None:
+                self.window.SetActive()
+        except Exception:
+            pass
+
+    def _find_header_voice_call_button(self):
+        """
+        Walk WhatsApp top-right header controls via UIA to locate a voice/audio
+        call ButtonControl even when nested >12 levels or titled slightly differently.
+        Returns `(button_ctrl_or_None, nearby_header_buttons)`.
+        """
+        nearby = []
+        if not isinstance(getattr(self.window, "ControlTypeName", None), str):
+            return None, nearby
+        wrect = getattr(self.window, "BoundingRectangle", None)
+        if wrect is None or isinstance(getattr(wrect, "left", None), (int, float)) is False:
+            return None, nearby
+        width = max(1, wrect.right - wrect.left)
+        header_bottom = wrect.top + 170
+        right_half_x = wrect.left + width * 0.45
+
+        try:
+            for ctrl, _depth in auto.WalkControl(self.window, includeTop=False, maxDepth=22):
+                ctype = getattr(ctrl, "ControlTypeName", "")
+                if ctype != "ButtonControl":
+                    continue
+                name = (getattr(ctrl, "Name", "") or "").strip()
+                crect = getattr(ctrl, "BoundingRectangle", None)
+                if crect is None:
+                    continue
+                if crect.top > header_bottom or crect.left < right_half_x:
+                    continue
+                if name and len(nearby) < 12:
+                    nearby.append(f"{name}@{crect.left},{crect.top}")
+                nl = name.lower()
+                if any(k in nl for k in ("voice call", "audio call")) or (
+                    nl == "call" or (nl.startswith("call ") and "video" not in nl)
+                ):
+                    if "video" not in nl and "end" not in nl and "missed" not in nl:
+                        return ctrl, nearby
+        except Exception:
+            pass
+        return None, nearby
+
     def start_voice_call(self, name):
         if not self.window: return False
-        
+
         if not self._ensure_active_chat(name):
             return False
-            
-        self.log(f"Starting voice call from active chat: {name}")
-        
-        # Delay to allow chat header to render fully
-        time.sleep(1.0)
 
-        # Layer 1: UIA Click
+        self.log(f"Starting voice call from active chat: {name}")
+        self._focus_window_reliable()
+
+        # Delay to allow chat header to render fully (~0.8s-1.0s)
+        time.sleep(0.9)
+
+        # Layer 1A: Fast direct ButtonControl lookup
+        clicked_via_uia = False
         try:
             voice_btn = self.window.ButtonControl(searchDepth=12, Name="Voice call")
             if not voice_btn.Exists(0.1, 1):
                 voice_btn = self.window.ButtonControl(searchDepth=12, Name="Call")
-            
+
             if voice_btn.Exists(0.1, 1):
-                voice_btn.Click()
+                vrect = getattr(voice_btn, "BoundingRectangle", None)
                 self.log("Voice call button located in active chat via UIA.")
+                self.log(
+                    f"Voice call button details: name={getattr(voice_btn, 'Name', 'Voice call')!r}, rect={vrect}."
+                )
+                try:
+                    inv = voice_btn.GetInvokePattern()
+                    if inv is not None and not isinstance(inv, type(voice_btn)):
+                        inv.Invoke()
+                        clicked_via_uia = True
+                except Exception:
+                    pass
+                if not clicked_via_uia:
+                    voice_btn.Click()
+                    clicked_via_uia = True
+                self.log("Voice call UIA click fired: True")
                 self.log(f"Initiating WhatsApp voice call to {name}.")
                 return self._verify_call_state()
         except Exception as e:
-            self.log(f"Layer 1 UIA voice call click failed: {e}")
+            self.log(f"Layer 1A UIA voice call click failed: {e}")
+
+        # Layer 1B: Deeper top-right header WalkControl lookup (Voice call / Audio call / Call)
+        header_btn, nearby_btns = self._find_header_voice_call_button()
+        if header_btn is not None:
+            brect = getattr(header_btn, "BoundingRectangle", None)
+            bname = getattr(header_btn, "Name", "")
+            self.log(f"Header UIA voice call button found: name={bname!r}, rect={brect}.")
+            try:
+                try:
+                    inv = header_btn.GetInvokePattern()
+                    if inv is not None:
+                        inv.Invoke()
+                        clicked_via_uia = True
+                except Exception:
+                    pass
+                if not clicked_via_uia:
+                    header_btn.Click()
+                    clicked_via_uia = True
+                self.log("Voice call UIA click fired: True")
+                self.log(f"Initiating WhatsApp voice call to {name}.")
+                return self._verify_call_state()
+            except Exception as e:
+                self.log(f"Layer 1B UIA header button click failed: {e}")
+        else:
+            self.log(f"UIA header voice call button missed (nearby header buttons={nearby_btns}).")
 
         # Layer 2: Spatial Fallback
         self.log("UIA blind; using spatial fallback on active chat header.")
@@ -293,47 +394,112 @@ class WhatsAppDesktopController:
             rect = self.window.BoundingRectangle
             width = rect.right - rect.left
             height = rect.bottom - rect.top
-            
+
             self.log(f"WhatsApp window rectangle: x={rect.left}, y={rect.top}, width={width}, height={height}")
-            
+
             # Prevent blind clicks if window geometry is nonsensical
             if width < 500 or height < 400:
                 self.log("Window too small to safely calculate spatial call buttons.")
                 return False
-                
+
             click_x = rect.left + width - VOICE_CALL_X_OFFSET
             click_y = rect.top + CALL_BUTTON_Y_OFFSET
-            
+
             self.log(f"Targeting voice call button at Spatial geometry (x={click_x}, y={click_y}).")
-            
-            self.window.SetActive()
+
+            self._focus_window_reliable()
             time.sleep(0.2)
             pyautogui.click(click_x, click_y)
-            self.log("Voice call button click executed from active chat.")
+            self.log("Voice call button click executed from active chat (spatial fired=True).")
             self.log(f"Initiating WhatsApp voice call to {name}.")
             return self._verify_call_state()
         except Exception as e:
             self.log(f"Layer 2 Spatial voice call click failed: {e}")
-            
+
         return False
+
+    def _find_header_video_call_button(self):
+        """
+        Walk WhatsApp top-right header controls via UIA to locate a video call
+        ButtonControl even when nested >12 levels.
+        """
+        nearby = []
+        if not isinstance(getattr(self.window, "ControlTypeName", None), str):
+            return None, nearby
+        wrect = getattr(self.window, "BoundingRectangle", None)
+        if wrect is None or isinstance(getattr(wrect, "left", None), (int, float)) is False:
+            return None, nearby
+        width = max(1, wrect.right - wrect.left)
+        header_bottom = wrect.top + 170
+        right_half_x = wrect.left + width * 0.45
+
+        try:
+            for ctrl, _depth in auto.WalkControl(self.window, includeTop=False, maxDepth=22):
+                if getattr(ctrl, "ControlTypeName", "") != "ButtonControl":
+                    continue
+                name = (getattr(ctrl, "Name", "") or "").strip()
+                crect = getattr(ctrl, "BoundingRectangle", None)
+                if crect is None or crect.top > header_bottom or crect.left < right_half_x:
+                    continue
+                if name and len(nearby) < 12:
+                    nearby.append(f"{name}@{crect.left},{crect.top}")
+                if "video call" in name.lower():
+                    return ctrl, nearby
+        except Exception:
+            pass
+        return None, nearby
 
     def start_video_call(self, name):
         if not self.window: return False
         self.log(f"Attempting to start video call for {name}...")
-        
-        # Delay to allow chat header to render fully
-        time.sleep(0.5)
+        self._focus_window_reliable()
 
-        # Layer 1: UIA Click
+        # Delay to allow chat header to render fully
+        time.sleep(0.8)
+
+        # Layer 1A: Fast direct UIA Click
+        clicked_via_uia = False
         try:
             video_btn = self.window.ButtonControl(searchDepth=12, Name="Video call")
             if video_btn.Exists(0.1, 1):
-                video_btn.Click()
+                try:
+                    inv = video_btn.GetInvokePattern()
+                    if inv is not None and not isinstance(inv, type(video_btn)):
+                        inv.Invoke()
+                        clicked_via_uia = True
+                except Exception:
+                    pass
+                if not clicked_via_uia:
+                    video_btn.Click()
                 self.log("Video call button located via UIA. Click executed.")
                 self.log(f"Initiating WhatsApp video call to {name}.")
                 return self._verify_call_state()
         except Exception as e:
-            self.log(f"Layer 1 UIA video call click failed: {e}")
+            self.log(f"Layer 1A UIA video call click failed: {e}")
+
+        # Layer 1B: Deeper top-right header WalkControl lookup
+        header_btn, nearby_btns = self._find_header_video_call_button()
+        if header_btn is not None:
+            bname = getattr(header_btn, "Name", "Video call")
+            brect = getattr(header_btn, "BoundingRectangle", None)
+            self.log(f"Header UIA video call button found: name={bname!r}, rect={brect}.")
+            try:
+                try:
+                    inv = header_btn.GetInvokePattern()
+                    if inv is not None:
+                        inv.Invoke()
+                        clicked_via_uia = True
+                except Exception:
+                    pass
+                if not clicked_via_uia:
+                    header_btn.Click()
+                self.log("Video call UIA click fired: True")
+                self.log(f"Initiating WhatsApp video call to {name}.")
+                return self._verify_call_state()
+            except Exception as e:
+                self.log(f"Layer 1B UIA header video click failed: {e}")
+        else:
+            self.log(f"UIA header video call button missed (nearby header buttons={nearby_btns}).")
 
         # Layer 2: Spatial Fallback
         try:
@@ -341,27 +507,27 @@ class WhatsAppDesktopController:
             rect = self.window.BoundingRectangle
             width = rect.right - rect.left
             height = rect.bottom - rect.top
-            
+
             self.log(f"WhatsApp window rectangle: x={rect.left}, y={rect.top}, width={width}, height={height}")
-            
+
             if width < 500 or height < 400:
                 self.log("Window too small to safely calculate spatial call buttons.")
                 return False
-                
+
             click_x = rect.left + width - VIDEO_CALL_X_OFFSET
             click_y = rect.top + CALL_BUTTON_Y_OFFSET
-            
+
             self.log(f"Targeting video call button at Spatial geometry (x={click_x}, y={click_y}).")
-            
-            self.window.SetActive()
+
+            self._focus_window_reliable()
             time.sleep(0.2)
             pyautogui.click(click_x, click_y)
-            self.log(f"Video call button click executed.")
+            self.log("Video call button click executed (spatial fired=True).")
             self.log(f"Initiating WhatsApp video call to {name}.")
             return self._verify_call_state()
         except Exception as e:
             self.log(f"Layer 2 Spatial video call click failed: {e}")
-            
+
         return False
 
     def end_call(self):
@@ -426,6 +592,7 @@ def extract_contact_name(text):
         r"whatsapp\s+video\s+call\s+(.+)",
         r"whatsapp\s+call\s+(.+)",
         r"whatsapp\s+la\s+(.+?)\s*ku\s+call",
+        r"வாட்ஸ்அப்பில்\s+(.+?)(?:\s*க்கு|\s*கு)?\s*(?:வீடியோ\s*)?கால்",
         r"whatsapp\s+search\s+(.+)",
         r"search\s+(.+?)\s+on\s+whatsapp",
         r"call\s+(.+)"

@@ -850,6 +850,37 @@ class TasksPanelWidget(NeuronPanelCard):
 
         self.set_meta(f"{len(norm)} ACTIVE", self._theme["GREEN"])
 
+    def update_history(self, entries: list[dict]) -> None:
+        """Render recent Task History entries with Complete / Not status badges."""
+        if not entries:
+            self.update_tasks([])
+            return
+
+        self._idle_lbl.hide()
+        complete_count = 0
+        for idx, lbl in enumerate(self._rows):
+            if idx < len(entries):
+                item = entries[idx]
+                task = str(item.get("task", "task"))
+                status = str(item.get("status", "Complete"))
+                ts = str(item.get("timestamp", ""))
+                is_ok = status.lower() == "complete"
+                if is_ok:
+                    complete_count += 1
+                badge = "OK" if is_ok else "NOT"
+                clipped = task if len(task) <= 15 else task[:13] + "…"
+                lbl.setText(f"{ts[:5]} {clipped} [{badge}]")
+                lbl.setToolTip(f"{ts} · {task} — {status}\n{item.get('detail', '')}".strip())
+                lbl.setStyleSheet(
+                    f"color: {self._theme['GREEN'] if is_ok else self._theme['RED']}; "
+                    f"background: transparent; border: none;"
+                )
+                lbl.show()
+            else:
+                lbl.hide()
+
+        self.set_meta(f"{complete_count}/{min(len(entries), self._MAX_ROWS)} OK", self._theme["PRI"])
+
     def apply_theme(self, theme: dict[str, str]) -> None:
         super().apply_theme(theme)
         if hasattr(self, "_rows"):

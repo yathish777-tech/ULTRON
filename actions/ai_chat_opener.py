@@ -102,8 +102,16 @@ _CHAT_FILLER_WORDS = {
 }
 
 
+_CHAT_ALIASES: dict[str, str] = {
+    "canal": "KNL",
+    "k nl": "KNL",
+    "k n l": "KNL",
+    "vision": "VISION",
+}
+
+
 def _normalize_chat_name(chat_name: str) -> str:
-    """Strip leading/trailing filler words (e.g. 'Vision chat' -> 'Vision', 'KNL chat' -> 'KNL')."""
+    """Strip leading/trailing filler words and normalize common STT drift (e.g. 'canal' -> 'KNL')."""
     raw = (chat_name or "").strip()
     if not raw:
         return ""
@@ -112,8 +120,9 @@ def _normalize_chat_name(chat_name: str) -> str:
         tokens.pop(0)
     while tokens and tokens[-1].strip(" ,.:;-'\"!?").lower() in _CHAT_FILLER_WORDS:
         tokens.pop()
-    cleaned = " ".join(tokens).strip()
-    return cleaned or raw
+    cleaned = " ".join(tokens).strip() or raw
+    alias_hit = _CHAT_ALIASES.get(cleaned.lower())
+    return alias_hit if alias_hit else cleaned
 
 
 def _log(msg: str, player=None) -> None:
@@ -175,7 +184,7 @@ def _try_uia_click_sidebar_item(chat_name: str, hwnd: Optional[int] = None) -> t
         exact_hits = []
         sub_hits = []
         valid_types = ("ListItemControl", "HyperlinkControl", "ButtonControl", "TextControl", "GroupControl")
-        for ctrl, _depth in auto.WalkControl(win, includeTop=False, maxDepth=14):
+        for ctrl, _depth in auto.WalkControl(win, includeTop=False, maxDepth=18):
             ctype = getattr(ctrl, "ControlTypeName", "")
             if ctype not in valid_types:
                 continue
@@ -226,7 +235,7 @@ def _try_uia_gemini_sidebar_search(chat_name: str, hwnd: Optional[int] = None) -
         win_mid_x = (wrect.left + wrect.right) / 2.0 if (wrect is not None and wrect.right > wrect.left) else None
         left_buttons: list[str] = []
 
-        for ctrl, _depth in auto.WalkControl(win, includeTop=False, maxDepth=14):
+        for ctrl, _depth in auto.WalkControl(win, includeTop=False, maxDepth=18):
             ctype = getattr(ctrl, "ControlTypeName", "")
             if ctype not in ("ButtonControl", "EditControl"):
                 continue
@@ -244,10 +253,131 @@ def _try_uia_gemini_sidebar_search(chat_name: str, hwnd: Optional[int] = None) -
             ctrl.Click(simulateMove=False)
             time.sleep(0.25)
             _paste_query(chat_name)
-            return True, f"opened sidebar search '{name_lc}' and typed '{chat_name}'"
+            time.sleep(0.5)
+            if _PYAUTOGUI:
+                pyautogui.press("down")
+                time.sleep(0.15)
+                pyautogui.press("enter")
+            return True, f"opened sidebar search '{name_lc}', typed '{chat_name}', pressed Down+Enter"
         return False, f"sidebar Search icon not found (left buttons={left_buttons[:10]})"
     except Exception as exc:
         return False, f"UIA search error: {exc}"
+
+
+def _get_window_rect(hwnd: Optional[int] = None) -> Optional[tuple[int, int, int, int]]:
+    """Return `(left, top, right, bottom)` for `hwnd` (or current foreground window)."""
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        user32.GetForegroundWindow.argtypes = []
+        user32.GetForegroundWindow.restype = wintypes.HWND
+        user32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
+        user32.GetWindowRect.restype = wintypes.BOOL
+
+        target = hwnd or user32.GetForegroundWindow()
+        if not target:
+            return None
+        rect = wintypes.RECT()
+        if user32.GetWindowRect(target, ctypes.byref(rect)):
+            return int(rect.left), int(rect.top), int(rect.right), int(rect.bottom)
+    except Exception:
+        pass
+    return None
+
+
+def _try_coord_gemini_sidebar_search(
+    chat_name: str,
+    hwnd: Optional[int] = None,
+    player=None,
+) -> tuple[bool, str]:
+    """
+    Relative window-coordinate fallback for Chromium/Electron Gemini windows where
+    UIA exposes an empty tree (`left buttons=[]`): click top-of-sidebar Search icon,
+    paste `chat_name`, and press Down + Enter.
+    """
+    if not _PYAUTOGUI:
+        return False, "PyAutoGUI unavailable"
+
+    focus_existing_app_window("gemini")
+    rect = _get_window_rect(hwnd)
+    if rect is None:
+        return False, "could not read Gemini window rect"
+
+    left, top, right, bottom = rect
+    w = max(1, right - left)
+    # Gemini sidebar Search magnifying glass sits near x = left + 215..225, y = top + 76..82
+    # (scales softly if the window is narrow/tiled).
+    search_x = left + (218 if w >= 900 else max(140, int(w * 0.21)))
+    search_y = top + 78
+    _log(f"[ai_chat] Gemini win_rect={rect}; coord sidebar Search=({search_x}, {search_y})", player)
+
+    pyautogui.click(search_x, search_y)
+    time.sleep(0.4)
+    _paste_query(chat_name)
+    time.sleep(0.5)
+    pyautogui.press("down")
+    time.sleep(0.15)
+    pyautogui.press("enter")
+    return True, f"clicked ({search_x}, {search_y}), pasted '{chat_name}', pressed Down+Enter"
+
+
+def focus_gemini_input(
+    hwnd: Optional[int] = None,
+    player=None,
+) -> Optional[tuple[int, int, int, int]]:
+    """
+    Focus the Gemini window, click the center-lower 'Ask Gemini' prompt box
+    relative to GetWindowRect(hwnd), wait 0.15s, and return the window rect.
+    """
+    if not _PYAUTOGUI:
+        return None
+
+    target_hwnd = hwnd or find_existing_app_hwnd("gemini")
+    if target_hwnd:
+        focus_existing_app_window("gemini")
+        time.sleep(0.2)
+    else:
+        open_app(parameters={"app_name": "gemini"}, player=player)
+        time.sleep(2.3)
+        target_hwnd = find_existing_app_hwnd("gemini")
+
+    rect = _get_window_rect(target_hwnd)
+    if rect is None:
+        return None
+
+    left, top, right, bottom = rect
+    cx = (left + right) // 2
+    cy = int(top + (bottom - top) * 0.52)
+    _log(f"[ai_chat] Gemini focus_gemini_input win_rect={rect}; click=({cx}, {cy})", player)
+
+    pyautogui.click(cx, cy)
+    time.sleep(0.15)
+    return rect
+
+
+def paste_into_gemini(
+    text: str = "",
+    hwnd: Optional[int] = None,
+    player=None,
+) -> str:
+    """
+    Focus Gemini via `focus_gemini_input(hwnd)` and paste `text` (or existing
+    clipboard contents if `text` is empty) with Ctrl+V.
+    """
+    if not _PYAUTOGUI:
+        return "PyAutoGUI is unavailable — cannot paste into Gemini."
+
+    rect = focus_gemini_input(hwnd=hwnd, player=player)
+    if rect is None:
+        return "Could not locate Gemini window bounds to click the prompt input."
+
+    if text:
+        _paste_query(text)
+    else:
+        pyautogui.hotkey("ctrl", "v")
+    return "Focused Gemini prompt box and pasted clipboard."
 
 
 def _navigate_gemini_sidebar(chat_name: str, player=None, hwnd: Optional[int] = None) -> str:
@@ -274,6 +404,14 @@ def _navigate_gemini_sidebar(chat_name: str, player=None, hwnd: Optional[int] = 
             )
         _log(f"[ai_chat] Gemini sidebar search fallback missed ({s_detail}).", player)
 
+        # 3. Relative window-coordinate fallback when Chromium/Electron hides UIA children
+        if "left buttons=[]" in s_detail or "not installed" in s_detail:
+            c_ok, c_detail = _try_coord_gemini_sidebar_search(chat_name, hwnd=hwnd, player=player)
+            if c_ok:
+                _log(f"[ai_chat] Gemini coord search fallback: {c_detail}.", player)
+                return f"Opened Gemini and searched sidebar for '{chat_name}'."
+            _log(f"[ai_chat] Gemini coord search fallback missed ({c_detail}).", player)
+
     return (
         f"Opened Gemini, but could not automatically click '{chat_name}' in the sidebar ({detail}). "
         "Please click it manually from Chats or Notebooks."
@@ -294,6 +432,8 @@ def open_ai_chat(
     params = parameters or {}
     raw_app = (app_name or params.get("app_name") or params.get("app") or "").strip()
     raw_chat = _normalize_chat_name(chat_name or params.get("chat_name") or params.get("chat") or "")
+    paste_clipboard = bool(params.get("paste_clipboard", False))
+    paste_text = str(params.get("paste_text", "") or "")
 
     canonical = resolve_ai_app(raw_app)
     if canonical is None:
@@ -329,6 +469,16 @@ def open_ai_chat(
                 time.sleep(2.5)
             except Exception as exc:
                 return f"Could not open {display}: {exc}"
+
+    if paste_clipboard or paste_text:
+        if canonical == "gemini":
+            return paste_into_gemini(text=paste_text, hwnd=target_hwnd, player=player)
+        if _PYAUTOGUI:
+            if paste_text:
+                _paste_query(paste_text)
+            else:
+                pyautogui.hotkey("ctrl", "v")
+            return f"Focused {display} and pasted clipboard."
 
     if not raw_chat:
         return f"Opened {display}."

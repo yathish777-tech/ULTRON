@@ -228,15 +228,24 @@ def _clipboard_get() -> str:
     return "(copied â€” pyperclip unavailable for read)"
 
 
-def _clipboard_paste(text: str) -> str:
-    if _PYPERCLIP:
-        pyperclip.copy(text)
-        time.sleep(0.1)
-        _require_pyautogui()
-        paste_key = "command" if _get_os() == "mac" else "ctrl"
-        pyautogui.hotkey(paste_key, "v")
-        return f"Pasted: {text[:60]}{'…' if len(text) > 60 else ''}"
-    return "pyperclip not available"
+def _clipboard_paste(text: str = "", target: str = "") -> str:
+    if target and "gemini" in target.lower():
+        try:
+            from actions.ai_chat_opener import paste_into_gemini
+
+            return paste_into_gemini(text=text or "")
+        except Exception:
+            pass
+    if text:
+        if _PYPERCLIP:
+            pyperclip.copy(text)
+            time.sleep(0.1)
+        else:
+            return "pyperclip not available"
+    _require_pyautogui()
+    paste_key = "command" if _get_os() == "mac" else "ctrl"
+    pyautogui.hotkey(paste_key, "v")
+    return f"Pasted: {text[:60]}{'…' if len(text) > 60 else ''}" if text else "Pasted clipboard."
 
 
 def _screenshot(save_path: str | None = None) -> str:
@@ -462,7 +471,8 @@ def computer_control(
             return _clipboard_get()
 
         if action == "paste":
-            return _clipboard_paste(params.get("text", ""))
+            target = (params.get("title") or params.get("target") or params.get("app_name") or "").strip()
+            return _clipboard_paste(params.get("text", ""), target=target)
 
         if action == "screenshot":
             return _screenshot(params.get("path"))

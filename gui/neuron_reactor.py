@@ -150,6 +150,22 @@ class NeuronReactorWidget(QWidget):
         # Subtle radiating synaptic filaments (left & right wings fanning from the sphere)
         self._syn_wings: list[tuple[list[tuple[float, float]], list[tuple[int, int]]]] = self._build_synaptic_wings()
 
+        # Precomputed curved Bezier dendrite pathways: (inner_ang, outer_ang, ctrl_ang_off)
+        d_rng = random.Random(2027)
+        self._dendrites: list[tuple[float, float, float]] = [
+            (
+                (i / 14.0) * 2.0 * math.pi + d_rng.uniform(-0.10, 0.10),
+                (i / 14.0) * 2.0 * math.pi + d_rng.uniform(-0.26, 0.26),
+                d_rng.uniform(-0.34, 0.34),
+            )
+            for i in range(14)
+        ]
+        # Traveling action-potential impulses along dendrites: [dendrite_idx, t, dir, speed]
+        self._impulses: list[list[float]] = [
+            [float(i * 2 % len(self._dendrites)), d_rng.random(), 1.0 if i % 2 == 0 else -1.0, 0.025]
+            for i in range(4)
+        ]
+
         self._face_px: QPixmap | None = None
         if face_path:
             self._load_face(face_path)
@@ -244,6 +260,59 @@ class NeuronReactorWidget(QWidget):
                         edges.append((i, i + 1))
             wings.append((nodes, edges))
         return wings
+
+    def _paint_dendrites_and_impulses(
+        self,
+        p: QPainter,
+        cx: float,
+        cy: float,
+        fw: float,
+        core_col: str,
+        sec_col: str,
+        hud_state: str,
+    ) -> None:
+        """Draw curved quadratic-Bezier dendrites and glowing action-potential impulses."""
+        r_in = fw * 0.215
+        r_out = fw * 0.445
+        r_ctrl = (r_in + r_out) * 0.52
+        rot = self._sphere_yaw * 0.35
+        base_alpha = 20 if hud_state == "MUTED" else int(52 + self._rms_smooth * 44)
+        node_spr = self._get_glow_sprite(core_col, 10)
+        imp_spr = self._get_glow_sprite(self._theme["WHITE"] if hud_state == "SPEAKING" else core_col, 14)
+
+        geom: list[tuple[QPointF, QPointF, QPointF]] = []
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        for idx, (a_in, a_out, a_off) in enumerate(self._dendrites):
+            ai = a_in + rot
+            ao = a_out + rot * 0.6
+            ac = (ai + ao) * 0.5 + a_off
+            p0 = QPointF(cx + math.cos(ai) * r_in, cy + math.sin(ai) * r_in)
+            pc = QPointF(cx + math.cos(ac) * r_ctrl, cy + math.sin(ac) * r_ctrl)
+            p1 = QPointF(cx + math.cos(ao) * r_out, cy + math.sin(ao) * r_out)
+            geom.append((p0, pc, p1))
+
+            pulse = 0.55 + 0.45 * math.sin(self._tick * 0.07 + idx * 0.85)
+            path = QPainterPath(p0)
+            path.quadTo(pc, p1)
+            p.setPen(QPen(qcol(core_col if idx % 2 == 0 else sec_col, int(base_alpha * pulse)), 0.95))
+            p.drawPath(path)
+
+            if hud_state != "MUTED":
+                p.setOpacity(0.45 + 0.35 * pulse)
+                p.drawPixmap(int(p1.x() - 5), int(p1.y() - 5), node_spr)
+
+        # Draw traveling impulse packets along the exact quadratic Bezier curves
+        if hud_state != "MUTED" and geom:
+            for d_idx, t_pos, _direction, _spd in self._impulses:
+                gi = int(d_idx) % len(geom)
+                p0, pc, p1 = geom[gi]
+                tt = max(0.0, min(1.0, t_pos))
+                omt = 1.0 - tt
+                ix = omt * omt * p0.x() + 2.0 * omt * tt * pc.x() + tt * tt * p1.x()
+                iy = omt * omt * p0.y() + 2.0 * omt * tt * pc.y() + tt * tt * p1.y()
+                p.setOpacity(0.88 if hud_state != "STANDBY" else 0.62)
+                p.drawPixmap(int(ix - 7), int(iy - 7), imp_spr)
+        p.setOpacity(1.0)
 
     def _paint_synaptic_wings(
         self,
@@ -431,6 +500,40 @@ class NeuronReactorWidget(QWidget):
             for pt in self._particles
             if pt[4] > 0
         ]
+
+        # Advance traveling action-potential impulses along Bezier dendrites
+        if hud_state != "MUTED":
+            imp_spd_base = (
+                0.048 + rms_boost * 0.045 if hud_state == "SPEAKING"
+                else 0.056 if hud_state in ("THINKING", "PROCESSING")
+                else 0.036 + rms_boost * 0.030 if hud_state in ("LISTENING", "PTT", "WAKE")
+                else 0.016
+            )
+            target_count = (
+                12 if hud_state in ("THINKING", "PROCESSING")
+                else 10 if hud_state == "SPEAKING"
+                else 8 if hud_state in ("LISTENING", "PTT", "WAKE")
+                else 3
+            )
+            next_imps: list[list[float]] = []
+            for imp in self._impulses:
+                imp[1] += imp[2] * imp[3]
+                if 0.0 <= imp[1] <= 1.0:
+                    next_imps.append(imp)
+            while len(next_imps) < target_count:
+                d_idx = float(random.randrange(len(self._dendrites)))
+                if hud_state in ("LISTENING", "PTT", "WAKE"):
+                    direction, start_t = -1.0, 1.0  # converge inward on nucleus
+                elif hud_state == "SPEAKING":
+                    direction, start_t = 1.0, 0.0   # rhythmic outward waves
+                elif hud_state in ("THINKING", "PROCESSING"):
+                    direction = 1.0 if random.random() < 0.5 else -1.0
+                    start_t = 0.0 if direction > 0 else 1.0
+                else:
+                    direction = 1.0 if random.random() < 0.5 else -1.0
+                    start_t = 0.0 if direction > 0 else 1.0
+                next_imps.append([d_idx, start_t, direction, imp_spd_base * random.uniform(0.8, 1.25)])
+            self._impulses = next_imps
         self.update()
 
     def paintEvent(self, _) -> None:
@@ -468,6 +571,9 @@ class NeuronReactorWidget(QWidget):
 
         # Subtle radiating synaptic filaments behind the sphere
         self._paint_synaptic_wings(p, cx, cy, float(w), float(h), float(fw), core_col, sec_col, hud_state)
+
+        # Curved Bezier dendrites + traveling action-potential impulses
+        self._paint_dendrites_and_impulses(p, cx, cy, float(fw), core_col, sec_col, hud_state)
 
         # Outer radial holographic telemetry spikes & brackets
         self._paint_outer_holo_spikes(p, cx, cy, fw, t, core_col, sec_col, hud_state)
@@ -817,6 +923,11 @@ class NeuronReactorWidget(QWidget):
         p.setBrush(Qt.BrushStyle.NoBrush)
         p.setPen(QPen(qcol(sec_col, 165), 1.1))
         p.drawEllipse(QRectF(cx - inner_r, cy - inner_r, inner_r * 2.0, inner_r * 2.0))
+
+        # Subtle luminous specular rim arc for sharper lens depth
+        spec_r = orb_r * 0.94
+        p.setPen(QPen(qcol(t["WHITE"], 95 if hud_state != "MUTED" else 28), 1.4))
+        p.drawArc(QRectF(cx - spec_r, cy - spec_r, spec_r * 2.0, spec_r * 2.0), 42 * 16, 78 * 16)
 
         # Inner geometric synaptic hexagon lattice
         hex_r = orb_r * 0.68

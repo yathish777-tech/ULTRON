@@ -198,6 +198,42 @@ def save_ptt_global_hotkey(hotkey: str) -> None:
     CONFIG_FILE.write_text(json.dumps(data, indent=4), encoding="utf-8")
 
 
+def get_dynamic_island_mode() -> str:
+    """Return persisted Dynamic Island size mode ('small' | 'medium' | 'large')."""
+    raw = str(load_api_keys().get("dynamic_island_mode", "medium")).strip().lower()
+    return raw if raw in ("small", "medium", "large") else "medium"
+
+
+def save_dynamic_island_mode(mode: str) -> None:
+    ensure_config_dir()
+    data: dict = {}
+    if CONFIG_FILE.exists():
+        try:
+            data = json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
+        except Exception:
+            data = {}
+    norm = (mode or "medium").strip().lower()
+    data["dynamic_island_mode"] = norm if norm in ("small", "medium", "large") else "medium"
+    CONFIG_FILE.write_text(json.dumps(data, indent=4), encoding="utf-8")
+
+
+def get_water_reminder_enabled() -> bool:
+    """Return persisted hourly water reminder toggle (default: False)."""
+    return bool(load_api_keys().get("water_reminder_enabled", False))
+
+
+def save_water_reminder_enabled(enabled: bool) -> None:
+    ensure_config_dir()
+    data: dict = {}
+    if CONFIG_FILE.exists():
+        try:
+            data = json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
+        except Exception:
+            data = {}
+    data["water_reminder_enabled"] = bool(enabled)
+    CONFIG_FILE.write_text(json.dumps(data, indent=4), encoding="utf-8")
+
+
 def get_plugin_enabled(plugin_name: str) -> bool:
     """Plugins are enabled by default the moment they're discovered (opt-out model)."""
     return load_api_keys().get("plugins_enabled", {}).get(plugin_name, True)

@@ -2436,7 +2436,16 @@ class MainWindow(QMainWindow):
         self._systems_panel.update_metrics(snap)
         self._windows_panel.update_windows(snap.get("windows"))
         self._network_panel.update_network(snap)
-        self._tasks_panel.update_tasks(self._collect_active_tasks())
+        try:
+            from memory.task_history import list_tasks as _list_tasks
+
+            hist = _list_tasks(4)
+            if hist:
+                self._tasks_panel.update_history(hist)
+            else:
+                self._tasks_panel.update_tasks(self._collect_active_tasks())
+        except Exception:
+            self._tasks_panel.update_tasks(self._collect_active_tasks())
 
         net_mb = float(snap.get("net", 0.0))
         net_str = f"{net_mb * 1024:.0f}KB/s" if net_mb < 1.0 else f"{net_mb:.1f}MB/s"
@@ -3060,9 +3069,14 @@ class MainWindow(QMainWindow):
     def _ensure_island(self) -> DynamicIslandWidget:
         if self._island is not None:
             return self._island
-        from memory.config_manager import get_dynamic_island_pos, save_dynamic_island_pos
+        from memory.config_manager import (
+            get_dynamic_island_mode,
+            get_dynamic_island_pos,
+            save_dynamic_island_mode,
+            save_dynamic_island_pos,
+        )
 
-        island = DynamicIslandWidget(theme=_ACTIVE_THEME)
+        island = DynamicIslandWidget(theme=_ACTIVE_THEME, mode=get_dynamic_island_mode())
         pos = get_dynamic_island_pos()
         if pos is not None:
             island.set_position_clamped(pos["x"], pos["y"])
@@ -3075,6 +3089,7 @@ class MainWindow(QMainWindow):
         island.screenshot_requested.connect(self._island_take_screenshot)
         island.restore_requested.connect(self._restore_from_tray)
         island.position_changed.connect(lambda x, y: save_dynamic_island_pos(x, y))
+        island.mode_changed.connect(lambda m: save_dynamic_island_mode(m))
         island.set_state(
             self._raw_state,
             muted=self._muted,
@@ -3773,3 +3788,27 @@ class VISIONUI:
     def set_global_ptt_hint(self, binding_display: str) -> None:
         """Display the active global PTT hotkey binding in the HUD tooltip."""
         self._win.set_global_ptt_hint(binding_display)
+
+    def set_island_mode(self, mode: str) -> str:
+        """Switch Dynamic Island size between 'small', 'medium', and 'large'."""
+        island = self._win._ensure_island()
+        resolved = island.set_mode(mode, emit=True)
+        if not self._win._island_enabled:
+            self._win._set_dynamic_island_visible(True, persist=True)
+        return resolved
+
+    def show_island_toast(self, text: str) -> None:
+        """Thread-safe status snippet update on the Dynamic Island."""
+        if self._win._island is not None:
+            self._win._island.show_toast_threadsafe(text)
+
+    def refresh_task_history(self) -> None:
+        """Refresh the TASKS panel with latest persisted Task History entries."""
+        try:
+            from memory.task_history import list_tasks
+
+            hist = list_tasks(4)
+            if hist:
+                self._win._tasks_panel.update_history(hist)
+        except Exception:
+            pass

@@ -1,5 +1,10 @@
 """
-Movable, frameless, always-on-top Dynamic Island HUD pill for VISION.
+Movable, frameless, always-on-top iOS Liquid Glass Dynamic Island HUD pill for VISION.
+
+Supports 3 switchable size modes:
+- small : Compact pill with status glyph + minimal audio waveform only
+- medium: Default pill with state badge, waveform, PTT, Mute, Screenshot
+- large : Expanded pill adding a live status/reminder/task snippet row
 
 Zero third-party dependencies — built with PyQt6 + gui/neuron_theme.py tokens.
 """
@@ -7,15 +12,15 @@ from __future__ import annotations
 
 import math
 import random
-from typing import Any, Optional
 
 from PyQt6.QtCore import QPoint, QRectF, Qt, QTimer, pyqtSignal
-from PyQt6.QtGui import QBrush, QColor, QPainter, QPen
+from PyQt6.QtGui import QBrush, QColor, QLinearGradient, QPainter, QPen
 from PyQt6.QtWidgets import (
     QApplication,
     QHBoxLayout,
     QLabel,
     QPushButton,
+    QVBoxLayout,
     QWidget,
 )
 
@@ -30,16 +35,24 @@ from .neuron_theme import (
     ui_font,
 )
 
+ISLAND_MODES: tuple[str, ...] = ("small", "medium", "large")
+_MODE_SIZES: dict[str, tuple[int, int]] = {
+    "small": (156, 36),
+    "medium": (438, 46),
+    "large": (472, 86),
+}
+
 
 class _MiniWaveform(QWidget):
-    """Compact 12-bar reactive waveform painted inside the Dynamic Island pill."""
+    """Compact reactive waveform painted inside the Dynamic Island pill."""
 
-    def __init__(self, theme: dict[str, str], parent: QWidget | None = None):
+    def __init__(self, theme: dict[str, str], bar_count: int = 12, parent: QWidget | None = None):
         super().__init__(parent)
         self._theme = dict(theme)
         self._hud_state = "STANDBY"
         self._tick = 0
-        self._bars = [0.2] * 12
+        self._bar_count = bar_count
+        self._bars = [0.2] * bar_count
         self.setFixedSize(56, 22)
 
         self._tmr = QTimer(self)
@@ -133,12 +146,13 @@ class _IslandPTTButton(QPushButton):
 
 class DynamicIslandWidget(QWidget):
     """
-    Compact, frameless, always-on-top movable Dynamic Island pill for VISION.
+    Movable, frameless, always-on-top iOS Liquid Glass Dynamic Island pill.
 
     Features:
+    - 3 switchable sizes: Small / Medium / Large
+    - Layered translucent glass backdrop + specular top sheen + crisp rim
     - Drag-to-move with monitor-edge snapping and strict on-screen clamping
     - Double-click to restore/focus the main VISION HUD
-    - Live state badge, mini waveform, and quick PTT / Mute / Screenshot controls
     """
 
     ptt_pressed = pyqtSignal()
@@ -147,13 +161,19 @@ class DynamicIslandWidget(QWidget):
     screenshot_requested = pyqtSignal()
     restore_requested = pyqtSignal()
     position_changed = pyqtSignal(int, int)
+    mode_changed = pyqtSignal(str)
 
     _state_sig = pyqtSignal(str, bool, bool)
+    _toast_sig = pyqtSignal(str)
 
-    _W, _H = 408, 46
     _SNAP_PX = 14
 
-    def __init__(self, theme: dict[str, str] | None = None, parent: QWidget | None = None):
+    def __init__(
+        self,
+        theme: dict[str, str] | None = None,
+        mode: str = "medium",
+        parent: QWidget | None = None,
+    ):
         super().__init__(parent)
         self._theme = dict(theme or NEURON_THEME)
         self._hud_state = "STANDBY"
@@ -161,6 +181,8 @@ class DynamicIslandWidget(QWidget):
         self._speaking = False
         self._dragging = False
         self._drag_offset = QPoint()
+        self._mode = mode if mode in _MODE_SIZES else "medium"
+        self._status_text = "VISION · Ready"
 
         self.setWindowFlags(
             Qt.WindowType.FramelessWindowHint
@@ -168,53 +190,138 @@ class DynamicIslandWidget(QWidget):
             | Qt.WindowType.WindowStaysOnTopHint
         )
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
-        self.setFixedSize(self._W, self._H)
         self.setToolTip("Drag to move · Double-click to open VISION HUD")
 
-        lay = QHBoxLayout(self)
-        lay.setContentsMargins(12, 6, 10, 6)
-        lay.setSpacing(8)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(12, 6, 10, 6)
+        outer.setSpacing(4)
+
+        top = QHBoxLayout()
+        top.setContentsMargins(0, 0, 0, 0)
+        top.setSpacing(7)
 
         self._dot_lbl = QLabel("●")
         self._dot_lbl.setFont(mono_font(9, bold=True))
-        lay.addWidget(self._dot_lbl)
+        top.addWidget(self._dot_lbl)
+
+        self._glyph_lbl = QLabel("👂")
+        self._glyph_lbl.setFont(ui_font(10))
+        top.addWidget(self._glyph_lbl)
 
         self._badge_lbl = QLabel("[ STANDBY ]")
         self._badge_lbl.setFont(mono_font(8, bold=True))
         self._badge_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self._badge_lbl.setFixedHeight(26)
-        lay.addWidget(self._badge_lbl)
+        top.addWidget(self._badge_lbl)
 
         self._wave = _MiniWaveform(self._theme)
-        lay.addWidget(self._wave)
-        lay.addStretch(1)
+        top.addWidget(self._wave)
+        top.addStretch(1)
 
         self._ptt_btn = _IslandPTTButton()
         self._ptt_btn.ptt_pressed.connect(self.ptt_pressed.emit)
         self._ptt_btn.ptt_released.connect(self.ptt_released.emit)
-        lay.addWidget(self._ptt_btn)
+        top.addWidget(self._ptt_btn)
 
         self._mute_btn = QPushButton("🎙")
-        self._mute_btn.setFixedSize(32, 26)
+        self._mute_btn.setFixedSize(30, 26)
         self._mute_btn.setFont(ui_font(9, bold=True))
         self._mute_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self._mute_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self._mute_btn.setToolTip("Toggle Mute [F4]")
         self._mute_btn.clicked.connect(self.mute_toggled.emit)
-        lay.addWidget(self._mute_btn)
+        top.addWidget(self._mute_btn)
 
         self._shot_btn = QPushButton("📷")
-        self._shot_btn.setFixedSize(32, 26)
+        self._shot_btn.setFixedSize(30, 26)
         self._shot_btn.setFont(ui_font(9, bold=True))
         self._shot_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self._shot_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self._shot_btn.setToolTip("Capture Screenshot")
         self._shot_btn.clicked.connect(self.screenshot_requested.emit)
-        lay.addWidget(self._shot_btn)
+        top.addWidget(self._shot_btn)
+
+        self._size_btn = QPushButton("M")
+        self._size_btn.setFixedSize(24, 24)
+        self._size_btn.setFont(mono_font(7, bold=True))
+        self._size_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self._size_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._size_btn.setToolTip("Cycle Island Size (Small / Medium / Large)")
+        self._size_btn.clicked.connect(self.cycle_mode)
+        top.addWidget(self._size_btn)
+
+        outer.addLayout(top)
+
+        # Expanded detail strip (shown in 'large' mode)
+        self._detail_row = QWidget()
+        detail_lay = QHBoxLayout(self._detail_row)
+        detail_lay.setContentsMargins(2, 0, 2, 0)
+        detail_lay.setSpacing(8)
+
+        self._status_lbl = QLabel(self._status_text)
+        self._status_lbl.setFont(mono_font(7))
+        self._status_lbl.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+        detail_lay.addWidget(self._status_lbl, stretch=1)
+
+        self._expand_btn = QPushButton("OPEN HUD")
+        self._expand_btn.setFixedHeight(20)
+        self._expand_btn.setFont(mono_font(7, bold=True))
+        self._expand_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self._expand_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._expand_btn.clicked.connect(self.restore_requested.emit)
+        detail_lay.addWidget(self._expand_btn)
+
+        outer.addWidget(self._detail_row)
 
         self._state_sig.connect(self.set_state)
+        self._toast_sig.connect(self.set_status_text)
+
         self.apply_theme(self._theme)
+        self.set_mode(self._mode, emit=False)
         self.set_state("STANDBY", muted=False, speaking=False)
+
+    @property
+    def mode(self) -> str:
+        return self._mode
+
+    def set_mode(self, mode: str, emit: bool = True) -> str:
+        """Switch Dynamic Island size between 'small', 'medium', and 'large'."""
+        norm = (mode or "medium").strip().lower()
+        if norm not in _MODE_SIZES:
+            norm = "medium"
+        self._mode = norm
+        w, h = _MODE_SIZES[norm]
+        self.setFixedSize(w, h)
+
+        is_small = norm == "small"
+        is_large = norm == "large"
+
+        self._glyph_lbl.setVisible(is_small)
+        self._badge_lbl.setVisible(not is_small)
+        self._ptt_btn.setVisible(not is_small)
+        self._mute_btn.setVisible(not is_small)
+        self._shot_btn.setVisible(not is_small)
+        self._detail_row.setVisible(is_large)
+        self._size_btn.setText({"small": "S", "medium": "M", "large": "L"}[norm])
+        self._wave.setFixedSize(62 if is_small else 56, 20 if is_small else 22)
+
+        self.move(self.clamp_and_snap_pos(self.pos(), snap=False))
+        self.update()
+        if emit:
+            self.mode_changed.emit(norm)
+        return norm
+
+    def cycle_mode(self) -> str:
+        idx = ISLAND_MODES.index(self._mode) if self._mode in ISLAND_MODES else 1
+        nxt = ISLAND_MODES[(idx + 1) % len(ISLAND_MODES)]
+        return self.set_mode(nxt, emit=True)
+
+    def set_status_text(self, text: str) -> None:
+        self._status_text = (text or "").strip()[:64] or "VISION · Ready"
+        self._status_lbl.setText(self._status_text)
+
+    def show_toast_threadsafe(self, text: str) -> None:
+        self._toast_sig.emit(str(text))
 
     def set_state_threadsafe(self, state: str, muted: bool = False, speaking: bool = False) -> None:
         """Thread-safe state sync helper."""
@@ -232,12 +339,28 @@ class DynamicIslandWidget(QWidget):
         self._theme = dict(theme)
         self._wave.set_theme(self._theme)
         self._shot_btn.setStyleSheet(build_button_stylesheet(self._theme, "utility", radius=13, padding="0"))
+        self._size_btn.setStyleSheet(build_button_stylesheet(self._theme, "ghost", radius=12, padding="0"))
+        self._expand_btn.setStyleSheet(build_button_stylesheet(self._theme, "ghost", radius=8, padding="0 6px"))
+        self._status_lbl.setStyleSheet(f"color: {self._theme['TEXT_MED']}; background: transparent;")
         self._refresh_visuals()
         self.update()
 
     def _refresh_visuals(self) -> None:
         badge = get_state_badge(self._hud_state, theme=self._theme)
         self._dot_lbl.setStyleSheet(f"color: {badge['core_accent']}; background: transparent;")
+        glyph_map = {
+            "STANDBY": "✨",
+            "LISTENING": "👂",
+            "PTT": "🎙",
+            "WAKE": "⚡",
+            "SPEAKING": "🔊",
+            "THINKING": "🧠",
+            "PROCESSING": "⚙",
+            "MUTED": "🔇",
+            "ERROR": "⚠",
+        }
+        self._glyph_lbl.setText(glyph_map.get(self._hud_state, "●"))
+        self._glyph_lbl.setStyleSheet("background: transparent;")
         self._badge_lbl.setText(badge["bracketed"])
         self._badge_lbl.setStyleSheet(build_badge_stylesheet(badge, radius=12))
 
@@ -281,7 +404,6 @@ class DynamicIslandWidget(QWidget):
                 y = min_y + 6
             elif abs(y - max_y) <= self._SNAP_PX:
                 y = max_y - 6
-            # Center-top horizontal snap
             center_x = avail.left() + (avail.width() - self.width()) // 2
             if abs(x - center_x) <= self._SNAP_PX:
                 x = center_x
@@ -289,7 +411,6 @@ class DynamicIslandWidget(QWidget):
         return QPoint(x, y)
 
     def place_default(self) -> None:
-        """Place centered near the top of the primary screen."""
         app = QApplication.instance()
         screen = app.primaryScreen() if app else None
         if screen is None:
@@ -343,12 +464,33 @@ class DynamicIslandWidget(QWidget):
         t = self._theme
         badge = get_state_badge(self._hud_state, theme=t)
 
-        rect = QRectF(1.0, 1.0, self.width() - 2.0, self.height() - 2.0)
-        radius = (self.height() - 2.0) / 2.0
+        w, h = float(self.width()), float(self.height())
+        rect = QRectF(1.0, 1.0, w - 2.0, h - 2.0)
+        radius = min(24.0, (h - 2.0) / 2.0)
 
-        p.setBrush(QBrush(qcol(t["DARK"], 238)))
-        p.setPen(QPen(qcol(badge["border"], 220), 1.4))
+        # Layered iOS Liquid Glass translucent backdrop
+        bg_grad = QLinearGradient(0.0, 0.0, 0.0, h)
+        bg_grad.setColorAt(0.0, qcol(t["PANEL2"], 226))
+        bg_grad.setColorAt(0.45, qcol(t["DARK"], 216))
+        bg_grad.setColorAt(1.0, qcol(t["BG"], 236))
+        p.setBrush(QBrush(bg_grad))
+        p.setPen(QPen(qcol(badge["border"], 205), 1.3))
         p.drawRoundedRect(rect, radius, radius)
+
+        # Subtle frosted specular inner highlight along upper glass edge
+        sheen_rect = QRectF(3.5, 2.5, w - 7.0, max(10.0, (h - 4.0) * 0.44))
+        sheen = QLinearGradient(0.0, sheen_rect.top(), 0.0, sheen_rect.bottom())
+        sheen.setColorAt(0.0, QColor(255, 255, 255, 36))
+        sheen.setColorAt(1.0, QColor(255, 255, 255, 0))
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QBrush(sheen))
+        p.drawRoundedRect(sheen_rect, max(6.0, radius - 3.0), max(6.0, radius - 3.0))
+
+        # Crisp inner hairline rim
+        inner = QRectF(2.2, 2.2, w - 4.4, h - 4.4)
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.setPen(QPen(QColor(255, 255, 255, 26), 0.8))
+        p.drawRoundedRect(inner, max(6.0, radius - 1.2), max(6.0, radius - 1.2))
 
     def closeEvent(self, event) -> None:
         self._wave.stop()
