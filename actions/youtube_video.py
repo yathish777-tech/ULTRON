@@ -161,15 +161,221 @@ def _open_url(url: str) -> None:
         print(f"[YouTube] open_url failed: {e}")
 
 
+def _get_process_name_by_pid(pid: int) -> str:
+    """Return lowercase executable name for a PID without extra dependencies."""
+    if pid <= 0 or sys.platform != "win32":
+        return ""
+    try:
+        import ctypes
+
+        PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.OpenProcess.argtypes = [ctypes.c_uint32, ctypes.c_bool, ctypes.c_uint32]
+        kernel32.OpenProcess.restype = ctypes.c_void_p
+        kernel32.QueryFullProcessImageNameW.argtypes = [
+            ctypes.c_void_p,
+            ctypes.c_uint32,
+            ctypes.c_wchar_p,
+            ctypes.POINTER(ctypes.c_uint32),
+        ]
+        kernel32.QueryFullProcessImageNameW.restype = ctypes.c_bool
+        kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+
+        handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+        if not handle:
+            return ""
+        try:
+            buf = ctypes.create_unicode_buffer(512)
+            size = ctypes.c_uint32(512)
+            if kernel32.QueryFullProcessImageNameW(handle, 0, buf, ctypes.byref(size)):
+                return Path(buf.value).name.lower()
+        finally:
+            kernel32.CloseHandle(handle)
+    except Exception:
+        pass
+    return ""
+
+
+def _find_existing_youtube_window() -> dict[str, object] | None:
+    """
+    Find an already-open standalone YouTube app window (Edge/Chrome `--app=` or PWA).
+    Avoids matching regular multi-tabbed browser windows so closing/reusing never
+    disrupts the user's normal browser tabs.
+    """
+    if not is_windows():
+        return None
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        user32.IsWindowVisible.argtypes = [wintypes.HWND]
+        user32.IsWindowVisible.restype = wintypes.BOOL
+        user32.GetWindowTextLengthW.argtypes = [wintypes.HWND]
+        user32.GetWindowTextLengthW.restype = ctypes.c_int
+        user32.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+        user32.GetWindowTextW.restype = ctypes.c_int
+        user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+        user32.GetWindowThreadProcessId.restype = wintypes.DWORD
+
+        candidates: list[dict[str, object]] = []
+        WNDENUMPROC = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+
+        def _enum_cb(hwnd, _lparam):
+            if not user32.IsWindowVisible(hwnd):
+                return True
+            length = user32.GetWindowTextLengthW(hwnd)
+            if length <= 0:
+                return True
+            buf = ctypes.create_unicode_buffer(length + 1)
+            user32.GetWindowTextW(hwnd, buf, length + 1)
+            title = (buf.value or "").strip()
+            norm_title = title.replace("\u200b", "").lower()
+            if "youtube" not in norm_title:
+                return True
+            # Skip regular tabbed browser windows ("... - Microsoft Edge" / "... - Google Chrome")
+            if "microsoft edge" in norm_title or "google chrome" in norm_title:
+                return True
+            pid = wintypes.DWORD(0)
+            user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+            proc = _get_process_name_by_pid(int(pid.value))
+            if proc in ("msedge.exe", "chrome.exe", "msedge_proxy.exe", "chrome_proxy.exe", "youtube.exe") or "youtube" in proc:
+                candidates.append({"hwnd": int(hwnd), "title": title, "proc": proc, "is_standalone": True})
+            return True
+
+        user32.EnumWindows(WNDENUMPROC(_enum_cb), 0)
+        return candidates[0] if candidates else None
+    except Exception as exc:
+        print(f"[YouTube] Window enum error: {exc}")
+        return None
+
+
+def _focus_hwnd_reliable(hwnd: int) -> None:
+    if not is_windows() or not hwnd:
+        return
+    try:
+        import ctypes
+
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        if user32.IsIconic(hwnd):
+            user32.ShowWindow(hwnd, 9)  # SW_RESTORE
+        fg = user32.GetForegroundWindow()
+        cur_tid = kernel32.GetCurrentThreadId()
+        fg_tid = user32.GetWindowThreadProcessId(fg, None) if fg else 0
+        if fg_tid and fg_tid != cur_tid:
+            user32.AttachThreadInput(fg_tid, cur_tid, True)
+            try:
+                user32.BringWindowToTop(hwnd)
+                user32.SetForegroundWindow(hwnd)
+            finally:
+                user32.AttachThreadInput(fg_tid, cur_tid, False)
+        else:
+            user32.BringWindowToTop(hwnd)
+            user32.SetForegroundWindow(hwnd)
+    except Exception:
+        pass
+
+
+def _try_navigate_youtube_in_place(hwnd: int, url: str) -> bool:
+    """
+    If the existing YouTube window exposes a real address bar (`EditControl`
+    via UIA), navigate in-place while preserving the user's previous clipboard.
+    Returns False for chromeless `--app=` PWA windows so caller can replace cleanly.
+    """
+    try:
+        import uiautomation as auto  # type: ignore
+    except Exception:
+        return False
+
+    try:
+        win = auto.ControlFromHandle(hwnd)
+        if win is None or not isinstance(getattr(win, "ControlTypeName", None), str):
+            return False
+        addr = None
+        for ctrl, _depth in auto.WalkControl(win, includeTop=False, maxDepth=6):
+            if getattr(ctrl, "ControlTypeName", "") != "EditControl":
+                continue
+            name_low = (getattr(ctrl, "Name", "") or "").lower()
+            if "address" in name_low or "search" in name_low or "url" in name_low:
+                addr = ctrl
+                break
+        if addr is None:
+            return False
+
+        _focus_hwnd_reliable(hwnd)
+        time.sleep(0.1)
+        prev_clip = None
+        try:
+            import pyperclip
+
+            prev_clip = pyperclip.paste()
+            pyperclip.copy(url)
+        except Exception:
+            return False
+        try:
+            addr.Click(simulateMove=False)
+            time.sleep(0.08)
+            if _PYAUTOGUI:
+                pyautogui.hotkey("ctrl", "a")
+                pyautogui.hotkey("ctrl", "v")
+                pyautogui.press("enter")
+                return True
+        finally:
+            try:
+                if prev_clip is not None:
+                    pyperclip.copy(prev_clip)
+            except Exception:
+                pass
+    except Exception as exc:
+        print(f"[YouTube] In-place navigate skipped: {exc}")
+    return False
+
+
+def _close_window_cleanly(hwnd: int, wait_s: float = 1.2) -> bool:
+    """Send WM_CLOSE to an existing standalone YouTube app window and wait briefly."""
+    if not is_windows() or not hwnd:
+        return False
+    try:
+        import ctypes
+
+        WM_CLOSE = 0x0010
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        user32.PostMessageW(hwnd, WM_CLOSE, 0, 0)
+        deadline = time.monotonic() + max(0.2, float(wait_s))
+        while time.monotonic() < deadline:
+            if not user32.IsWindow(hwnd):
+                return True
+            time.sleep(0.08)
+        return not bool(user32.IsWindow(hwnd))
+    except Exception as exc:
+        print(f"[YouTube] WM_CLOSE failed: {exc}")
+        return False
+
+
 def _open_in_youtube_app(url: str) -> tuple[bool, str]:
     """
     Open the song URL silently in the installed YouTube desktop app (PWA standalone
-    window) with zero Start Menu flash and zero Win key press. Falls back cleanly
-    to the default browser only if no installed YouTube app is found.
+    window) while ensuring only ONE YouTube app window stays open:
+    1. If a standalone YouTube window is already open, try navigating in-place via
+       UIA address bar; if chromeless (`--app=`), send WM_CLOSE to stop the old
+       song cleanly before launching the new `--app=<url>` window.
+    2. Never press the Windows key or flash the Start Menu.
+    3. Fall back to default browser only if no installed YouTube app is found.
     """
     if not is_windows():
         _open_url(url)
         return True, "default browser"
+
+    replaced_existing = False
+    existing = _find_existing_youtube_window()
+    if existing and existing.get("hwnd"):
+        hwnd = int(existing["hwnd"])
+        if _try_navigate_youtube_in_place(hwnd, url):
+            return True, "existing YouTube app window (in-place)"
+        _close_window_cleanly(hwnd)
+        replaced_existing = True
+        print(f"[YouTube] Closed previous YouTube window hwnd={hwnd} ('{existing.get('title')}')")
 
     yt_app = detect_installed_youtube_app()
     if yt_app.get("found"):
@@ -181,7 +387,10 @@ def _open_in_youtube_app(url: str) -> tuple[bool, str]:
                     shell=False,
                     **_WIN_HIDE,
                 )
-                return True, f"YouTube app window ({yt_app.get('name') or 'YouTube'})"
+                label = f"YouTube app window ({yt_app.get('name') or 'YouTube'})"
+                if replaced_existing:
+                    label += " [replaced previous]"
+                return True, label
             except Exception as exc:
                 print(f"[YouTube] PWA --app launch failed ({exc}); trying fallback.")
         target = str(yt_app.get("target") or "")
