@@ -475,8 +475,11 @@ def build_button_stylesheet(
         fg, bg, bd = theme["MUTED_C"], "rgba(244, 63, 94, 28)", theme["MUTED_C"]
         h_fg, h_bg, h_bd = theme["WHITE"], "rgba(244, 63, 94, 52)", "#fb7185"
     elif v == "ptt":
-        fg, bg, bd = "#38bdf8", "rgba(14, 48, 86, 160)", "#1e5b86"
-        h_fg, h_bg, h_bd = theme["WHITE"], "rgba(20, 68, 120, 200)", "#38bdf8"
+        fg, bg, bd = "#38bdf8", "rgba(14, 48, 86, 175)", "#1e5b86"
+        h_fg, h_bg, h_bd = theme["WHITE"], "rgba(20, 68, 120, 215)", "#38bdf8"
+    elif v == "ptt_active":
+        fg, bg, bd = theme["WHITE"], "rgba(14, 116, 144, 215)", "#38bdf8"
+        h_fg, h_bg, h_bd = theme["WHITE"], "rgba(8, 145, 178, 235)", "#7dd3fc"
     elif v == "amber":
         fg, bg, bd = theme["ACC2"], "rgba(245, 158, 11, 28)", theme["ACC"]
         h_fg, h_bg, h_bd = theme["WHITE"], "rgba(245, 158, 11, 56)", theme["ACC2"]

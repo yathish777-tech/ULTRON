@@ -578,9 +578,14 @@ class VISIONLive:
         self._vision_last_time     = 0.0     # monotonic time of last screen_process call (cooldown guard)
         self._vision_busy          = False   # True while a vision capture/inject cycle is in flight
         self._interrupted          = False   # True while draining audio after user interrupt
+        self._ptt_active           = False   # True while hold-to-talk PTT is active
+        self._wake_word_suppressed = False   # Step 3 hook: pause wake word during PTT
         self.ui.on_text_command   = self._on_text_command
         self.ui.on_remote_clicked = self._make_remote_key
         self.ui.on_interrupt      = self.interrupt
+        self.ui.on_ptt_start      = self._on_ptt_start
+        self.ui.on_ptt_end        = self._on_ptt_end
+        self.ui.on_wake_suppress  = self._on_wake_suppress
         self._turn_done_event: asyncio.Event | None = None
         self._dashboard     = None
         self._briefing_sent    = False          # morning briefing fires once per process
@@ -676,6 +681,23 @@ class VISIONLive:
         if self._turn_done_event:
             self._turn_done_event.clear()
         self.ui.write_log("SYS: Interrupted â€” listening...")
+
+    def _on_wake_suppress(self, suppressed: bool) -> None:
+        """Step 3 hook: temporarily suppress wake-word re-triggers while PTT is active."""
+        self._wake_word_suppressed = bool(suppressed)
+
+    def _on_ptt_start(self) -> None:
+        """Called when V or the V · PTT button is pressed: barge-in and open PC mic."""
+        self._ptt_active = True
+        with self._speaking_lock:
+            speaking = self._is_speaking
+        has_queued = bool(self.audio_in_queue and not self.audio_in_queue.empty())
+        if speaking or has_queued:
+            self.interrupt()
+
+    def _on_ptt_end(self) -> None:
+        """Called when V or the V · PTT button is released: close PTT audio gate cleanly."""
+        self._ptt_active = False
 
     def speak(self, text: str):
         if not self._loop or not self.session:
@@ -966,7 +988,7 @@ class VISIONLive:
         def callback(indata, frames, time_info, status):
             with self._speaking_lock:
                 VISION_speaking = self._is_speaking
-            if not VISION_speaking and not self.ui.muted and not self._phone_active:
+            if not VISION_speaking and not self._phone_active and (self._ptt_active or not self.ui.muted):
                 data = indata.tobytes()
                 loop.call_soon_threadsafe(
                     self.out_queue.put_nowait,
