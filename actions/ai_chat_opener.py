@@ -137,37 +137,100 @@ def _paste_query(text: str) -> bool:
     return True
 
 
-def _try_uia_click_sidebar_item(chat_name: str) -> bool:
+def _try_uia_click_sidebar_item(chat_name: str) -> tuple[bool, str]:
     """
-    Attempt to locate and click a Chat or Notebook matching `chat_name` via
-    optional Windows UI Automation (`uiautomation` package).
+    Locate and click a Chat or Notebook matching `chat_name` in the left half
+    of the foreground Gemini window via optional Windows UI Automation.
+    Tries exact case-insensitive match first, then substring match, invoking
+    via `.Invoke()` or `.Click()`.
     """
     try:
         import uiautomation as auto  # type: ignore
     except Exception:
-        return False
+        return False, "uiautomation package not installed"
 
     needle = chat_name.strip().lower()
     if not needle:
-        return False
+        return False, "empty chat name"
 
     try:
         win = auto.GetForegroundControl()
         if win is None:
-            return False
-        for ctrl, _depth in auto.WalkControl(win, includeTop=False, maxDepth=12):
+            return False, "no foreground window"
+        wrect = getattr(win, "BoundingRectangle", None)
+        win_mid_x = (wrect.left + wrect.right) / 2.0 if (wrect is not None and wrect.right > wrect.left) else None
+
+        exact_hits = []
+        sub_hits = []
+        valid_types = ("ListItemControl", "HyperlinkControl", "ButtonControl", "TextControl", "GroupControl")
+        for ctrl, _depth in auto.WalkControl(win, includeTop=False, maxDepth=14):
             ctype = getattr(ctrl, "ControlTypeName", "")
-            if ctype not in ("ListItemControl", "HyperlinkControl", "ButtonControl", "TextControl"):
+            if ctype not in valid_types:
                 continue
             name = (getattr(ctrl, "Name", "") or "").strip()
-            if name and needle in name.lower():
-                rect = getattr(ctrl, "BoundingRectangle", None)
-                if rect is not None and rect.width() > 0 and rect.height() > 0:
-                    ctrl.Click(simulateMove=False)
-                    return True
+            if not name:
+                continue
+            rect = getattr(ctrl, "BoundingRectangle", None)
+            if rect is None or rect.width() <= 0 or rect.height() <= 0:
+                continue
+            if win_mid_x is not None and rect.left >= win_mid_x:
+                continue
+            name_lc = name.lower()
+            if name_lc == needle:
+                exact_hits.append((ctrl, name))
+            elif needle in name_lc:
+                sub_hits.append((ctrl, name))
+
+        candidates = exact_hits or sub_hits
+        if not candidates:
+            return False, f"no sidebar item matching '{chat_name}' in left half"
+
+        target, matched_name = candidates[0]
+        try:
+            inv = target.GetInvokePattern()
+            if inv is not None:
+                inv.Invoke()
+                return True, f"invoked '{matched_name}'"
+        except Exception:
+            pass
+        target.Click(simulateMove=False)
+        return True, f"clicked '{matched_name}'"
+    except Exception as exc:
+        return False, f"UIA error: {exc}"
+
+
+def _try_uia_gemini_sidebar_search(chat_name: str) -> tuple[bool, str]:
+    """Click Gemini's sidebar Search magnifying glass icon via UIA and type `chat_name`."""
+    try:
+        import uiautomation as auto  # type: ignore
     except Exception:
-        return False
-    return False
+        return False, "uiautomation package not installed"
+
+    try:
+        win = auto.GetForegroundControl()
+        if win is None:
+            return False, "no foreground window"
+        wrect = getattr(win, "BoundingRectangle", None)
+        win_mid_x = (wrect.left + wrect.right) / 2.0 if (wrect is not None and wrect.right > wrect.left) else None
+
+        for ctrl, _depth in auto.WalkControl(win, includeTop=False, maxDepth=14):
+            if getattr(ctrl, "ControlTypeName", "") not in ("ButtonControl", "EditControl"):
+                continue
+            name_lc = (getattr(ctrl, "Name", "") or "").strip().lower()
+            if "search" not in name_lc:
+                continue
+            rect = getattr(ctrl, "BoundingRectangle", None)
+            if rect is None or rect.width() <= 0 or rect.height() <= 0:
+                continue
+            if win_mid_x is not None and rect.left >= win_mid_x:
+                continue
+            ctrl.Click(simulateMove=False)
+            time.sleep(0.25)
+            _paste_query(chat_name)
+            return True, f"opened sidebar search '{name_lc}' and typed '{chat_name}'"
+        return False, "sidebar Search icon not found"
+    except Exception as exc:
+        return False, f"UIA search error: {exc}"
 
 
 def _navigate_gemini_sidebar(chat_name: str, player=None) -> str:
@@ -175,36 +238,28 @@ def _navigate_gemini_sidebar(chat_name: str, player=None) -> str:
     Navigate Gemini's left sidebar (Chats & Notebooks) safely without ever
     triggering `Ctrl+Shift+O` (New Chat) or typing into the prompt box.
     """
-    # 1. Try direct UI Automation click first (cleanest for both Chats & Notebooks)
-    if _try_uia_click_sidebar_item(chat_name):
-        _log(f"[ai_chat] Clicked Gemini sidebar item '{chat_name}' via UI Automation.", player)
+    # 1. Prefer direct Windows UI Automation exact/substring click in the left half
+    ok, detail = _try_uia_click_sidebar_item(chat_name)
+    if ok:
+        _log(f"[ai_chat] Gemini UIA sidebar match: {detail}.", player)
         return f"Opened Gemini chat/notebook '{chat_name}'."
 
-    if not _PYAUTOGUI:
-        _log(f"[ai_chat] PyAutoGUI unavailable; manual selection needed for '{chat_name}'.", player)
-        return (
-            f"Opened Gemini, but desktop automation is unavailable. "
-            f"Please click '{chat_name}' in the Chats or Notebooks sidebar."
-        )
+    _log(f"[ai_chat] Gemini UIA direct match missed ({detail}); trying sidebar Search icon...", player)
 
-    # 2. Safe Ctrl+F Find-in-page flow: highlights the sidebar entry, dismisses Find
-    #    with Escape so focus stays on the matched link, and presses Enter to open it.
-    pyautogui.hotkey("ctrl", "f")
-    time.sleep(0.25)
-    _paste_query(chat_name)
-    time.sleep(0.35)
-    pyautogui.press("enter")
-    time.sleep(0.20)
-    pyautogui.press("escape")
-    time.sleep(0.15)
-    pyautogui.press("enter")
-    time.sleep(0.20)
-    _log(
-        f"[ai_chat] Highlighted and opened '{chat_name}' in Gemini via Ctrl+F -> Escape -> Enter (no Ctrl+Shift+O).",
-        player,
-    )
+    # 2. Fallback: click Gemini's own sidebar Search magnifying glass icon via UIA
+    if _PYAUTOGUI:
+        s_ok, s_detail = _try_uia_gemini_sidebar_search(chat_name)
+        if s_ok:
+            _log(f"[ai_chat] Gemini sidebar search: {s_detail}.", player)
+            return (
+                f"Opened Gemini and searched '{chat_name}' in the sidebar. "
+                "Please select the matching Chat or Notebook."
+            )
+        _log(f"[ai_chat] Gemini sidebar search fallback missed ({s_detail}).", player)
+
     return (
-        f"Opened Gemini and jumped to '{chat_name}' in the sidebar/Notebooks using Find."
+        f"Opened Gemini, but could not automatically click '{chat_name}' in the sidebar ({detail}). "
+        "Please click it manually from Chats or Notebooks."
     )
 
 
