@@ -1456,12 +1456,17 @@ class _PTTButton(QPushButton):
         self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.setToolTip("Hold [V] or press & hold for Push-to-Talk (interrupts active speech)")
 
-    def set_ptt_active(self, active: bool, theme: dict[str, str] | None = None) -> None:
+    def set_ptt_active(self, active: bool, theme: dict[str, str] | None = None, tailing: bool = False) -> None:
         self._active = bool(active)
         t = theme or _ACTIVE_THEME
-        self.setText("● PTT LIVE" if self._active else "V · PTT")
+        if tailing:
+            self.setText("… TAIL")
+        elif self._active:
+            self.setText("● PTT LIVE")
+        else:
+            self.setText("V · PTT")
         self.setStyleSheet(
-            build_button_stylesheet(t, "ptt_active" if self._active else "ptt", radius=5, padding="0 6px")
+            build_button_stylesheet(t, "ptt_active" if (self._active or tailing) else "ptt", radius=5, padding="0 6px")
         )
 
     def mousePressEvent(self, e) -> None:
@@ -1486,6 +1491,8 @@ class MainWindow(QMainWindow):
     _state_sig = pyqtSignal(str)
     _mute_sig = pyqtSignal(bool)
     _ptt_sig = pyqtSignal(bool)               # thread-safe PTT start/stop signal
+    _ptt_tail_sig = pyqtSignal(dict)          # thread-safe tail transition signal
+    _ptt_complete_sig = pyqtSignal(object, str)  # (prior_muted, prior_state) after tail drain
     _content_sig = pyqtSignal(str, str)       # (title, text) — thread-safe content display
     _reconfig_sig = pyqtSignal()              # trigger setup overlay from any thread
     _camera_sig = pyqtSignal(bytes)           # show camera frame preview (small overlay)
@@ -1527,6 +1534,8 @@ class MainWindow(QMainWindow):
         self.on_remote_clicked = None
         self.on_interrupt = None
         self.on_ptt_start = None
+        self.on_ptt_tail = None
+        self.on_ptt_finalize = None
         self.on_ptt_end = None
         self.on_wake_suppress = None
         self.get_plugins = None
@@ -1534,9 +1543,16 @@ class MainWindow(QMainWindow):
         self._raw_state = "STANDBY"
         self._ptt_active = False
         self._ptt = PTTController(
+            release_tail_ms=300,
             on_barge_in=self._do_interrupt,
             on_ptt_start=lambda: self.on_ptt_start() if self.on_ptt_start else None,
+            on_ptt_tail=lambda snap: (
+                self._ptt_tail_sig.emit(snap),
+                self.on_ptt_tail(snap) if self.on_ptt_tail else None,
+            ),
+            on_ptt_finalize=lambda snap: self.on_ptt_finalize(snap) if self.on_ptt_finalize else None,
             on_ptt_end=lambda: self.on_ptt_end() if self.on_ptt_end else None,
+            on_ptt_complete=lambda pm, ps: self._ptt_complete_sig.emit(pm, ps),
             on_wake_suppress=lambda s: self.on_wake_suppress(s) if self.on_wake_suppress else None,
         )
         self._current_file: str | None = None
@@ -1652,6 +1668,8 @@ class MainWindow(QMainWindow):
         self._state_sig.connect(self._apply_state)
         self._mute_sig.connect(self._set_muted)
         self._ptt_sig.connect(self._on_ptt_sig)
+        self._ptt_tail_sig.connect(self._on_ptt_tail_ui)
+        self._ptt_complete_sig.connect(self._on_ptt_complete_ui)
         self._content_sig.connect(self._show_content)
         self._reconfig_sig.connect(self._show_setup)
         self._camera_sig.connect(self._show_camera_frame)
@@ -2959,17 +2977,17 @@ class MainWindow(QMainWindow):
         )
         return True
 
-    def _end_ptt(self, source: str | None = None, force: bool = False) -> bool:
-        stopped, prior_muted, prior_state = self._ptt.stop(source=source, force=force)
-        if not stopped:
-            return False
+    def _on_ptt_tail_ui(self, snap: dict) -> None:
+        if hasattr(self, "_ptt_btn"):
+            self._ptt_btn.set_ptt_active(True, _ACTIVE_THEME, tailing=True)
+        self._log.append_log("SYS: [PTT] PTT_TAIL — finalizing audio...")
 
+    def _on_ptt_complete_ui(self, prior_muted, prior_state: str) -> None:
         self._ptt_active = False
         if hasattr(self, "_ptt_btn"):
-            self._ptt_btn.set_ptt_active(False, _ACTIVE_THEME)
+            self._ptt_btn.set_ptt_active(False, _ACTIVE_THEME, tailing=False)
 
-        # Restore prior manual mute state accurately.
-        restored_muted = bool(prior_muted)
+        restored_muted = bool(prior_muted) if prior_muted is not None else self._muted
         if restored_muted != self._muted:
             self._muted = restored_muted
             self.hud.muted = self._muted
@@ -2982,6 +3000,16 @@ class MainWindow(QMainWindow):
         else:
             next_state = "LISTENING"
         self._apply_state(next_state)
+        self._log.append_log(f"SYS: [PTT] PTT_END muted={self._muted}")
+
+    def _end_ptt(self, source: str | None = None, force: bool = False) -> bool:
+        transitioned, prior_muted, prior_state = self._ptt.stop(source=source, force=force)
+        if not transitioned:
+            return False
+        # When tail grace is active, prior_muted is None and _on_ptt_complete_ui
+        # runs once the tail timer expires. When force=True or tail=0, finalize now.
+        if prior_muted is not None or force:
+            self._on_ptt_complete_ui(prior_muted, prior_state)
         return True
 
     def _force_end_ptt(self) -> None:
@@ -3195,6 +3223,22 @@ class VISIONUI:
     @on_ptt_start.setter
     def on_ptt_start(self, cb) -> None:
         self._win.on_ptt_start = cb
+
+    @property
+    def on_ptt_tail(self):
+        return self._win.on_ptt_tail
+
+    @on_ptt_tail.setter
+    def on_ptt_tail(self, cb) -> None:
+        self._win.on_ptt_tail = cb
+
+    @property
+    def on_ptt_finalize(self):
+        return self._win.on_ptt_finalize
+
+    @on_ptt_finalize.setter
+    def on_ptt_finalize(self, cb) -> None:
+        self._win.on_ptt_finalize = cb
 
     @property
     def on_ptt_end(self):

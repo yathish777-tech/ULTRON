@@ -11,5 +11,9 @@
     },
     "assistant_name": "VISION",
     "user_name": "User",
+    "allowed_languages": [
+        "en",
+        "ta"
+    ],
     "ui_color": "#00d4ff"
 }
