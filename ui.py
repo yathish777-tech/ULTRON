@@ -284,7 +284,7 @@ class LogWidget(QTextEdit):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setReadOnly(True)
-        self.setFont(mono_font(9))
+        self.setFont(ui_font(9))
         self.apply_theme(_ACTIVE_THEME)
         self._queue: list[str] = []
         self._typing = False
@@ -346,10 +346,15 @@ class LogWidget(QTextEdit):
             "ai":   qcol(C.PRI),
             "err":  qcol(C.RED),
             "file": qcol(C.GREEN),
-            "net":  qcol(C.ACC2),
-            "sys":  qcol(C.ACC2),
+            "net":  qcol(C.TEXT_MED),
+            "sys":  qcol(C.TEXT_DIM),
             "act":  qcol(C.TEXT_MED),
         }.get(tag, qcol(C.TEXT))
+
+    def _apply_block_spacing(self, cur, is_sys: bool = False) -> None:
+        bf = cur.blockFormat()
+        bf.setBottomMargin(4.0 if is_sys else 8.0)
+        cur.setBlockFormat(bf)
 
     def _next(self) -> None:
         if not self._queue:
@@ -363,15 +368,21 @@ class LogWidget(QTextEdit):
         # Long messages insert immediately so backlog never delays live logs.
         if len(self._text) > 160:
             cur = self.textCursor()
+            cur.movePosition(cur.MoveOperation.End)
+            self._apply_block_spacing(cur, is_sys=(self._tag == "sys"))
             fmt = cur.charFormat()
             fmt.setForeground(QBrush(self._color_for_tag(self._tag)))
-            cur.movePosition(cur.MoveOperation.End)
+            fmt.setFontWeight(QFont.Weight.DemiBold if self._tag == "ai" else QFont.Weight.Normal)
             cur.insertText(self._text + "\n", fmt)
             self.setTextCursor(cur)
             self.verticalScrollBar().setValue(self.verticalScrollBar().maximum())
             QTimer.singleShot(12, self._next)
             return
 
+        cur = self.textCursor()
+        cur.movePosition(cur.MoveOperation.End)
+        self._apply_block_spacing(cur, is_sys=(self._tag == "sys"))
+        self.setTextCursor(cur)
         self._tmr.start(6)
 
     def _step(self) -> None:
@@ -380,6 +391,7 @@ class LogWidget(QTextEdit):
             cur = self.textCursor()
             fmt = cur.charFormat()
             fmt.setForeground(QBrush(self._color_for_tag(self._tag)))
+            fmt.setFontWeight(QFont.Weight.DemiBold if self._tag == "ai" else QFont.Weight.Normal)
             cur.movePosition(cur.MoveOperation.End)
             cur.insertText(chunk, fmt)
             self.setTextCursor(cur)
@@ -2724,6 +2736,21 @@ class MainWindow(QMainWindow):
         plugin_btn.clicked.connect(self._open_plugin_manager)
         lay.addWidget(plugin_btn)
 
+        clips_btn = QPushButton("📋  CLIPBOARD HISTORY")
+        clips_btn.setFixedHeight(26)
+        clips_btn.setFont(mono_font(7))
+        clips_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        clips_btn.setStyleSheet(btn_dim)
+        clips_btn.clicked.connect(self._open_clipboard_history)
+        lay.addWidget(clips_btn)
+
+        self._util_island_btn = QPushButton("🏝  ISLAND: OFF")
+        self._util_island_btn.setFixedHeight(26)
+        self._util_island_btn.setFont(mono_font(7))
+        self._util_island_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._util_island_btn.clicked.connect(self._toggle_dynamic_island)
+        lay.addWidget(self._util_island_btn)
+
         w.adjustSize()
         return w
 
@@ -2870,22 +2897,16 @@ class MainWindow(QMainWindow):
             lay.addWidget(b)
             return b
 
-        _ubtn("⚙ Settings", "Customise Assistant, Owner Name & HUD Colour", self._open_customize)
+        self._util_brief_btn = _ubtn("☀ Brief", "Toggle Morning Briefing", self._toggle_brief)
+        self._util_autostart_btn = _ubtn("⟳ Auto", "Toggle OS Auto-Start", self._toggle_autostart)
+        self._util_wake_btn = _ubtn("🎙 Wake: OFF", "Toggle 'Hey VISION' / 'Hi VISION' wake word", self._toggle_wake, enabled=True)
         self._util_theme_btn = _ubtn(
             "◈ Theme: NEURON",
             "Cycle HUD Theme (Neuron / Holo Amber / Arc Cyan)",
             self._cycle_theme,
         )
-        _ubtn("🧩 Plugins", "Manage Loaded VISION Plugins", self._open_plugin_manager)
-        _ubtn("📡 Remote", "Open Remote Dashboard QR Pairing", self._open_remote)
-
-        self._util_brief_btn = _ubtn("☀ Brief", "Toggle Morning Briefing", self._toggle_brief)
-        self._util_autostart_btn = _ubtn("⟳ Auto", "Toggle OS Auto-Start", self._toggle_autostart)
-        _ubtn("⊞ Shortcut", "Create Desktop Shortcut", self._create_desktop_shortcut)
-        _ubtn("📋 Clips", "Open Clipboard History (All Paste)", self._open_clipboard_history)
-        self._util_island_btn = _ubtn("🏝 Island: OFF", "Toggle Movable Dynamic Island HUD", self._toggle_dynamic_island, enabled=True)
-        self._util_wake_btn = _ubtn("🎙 Wake: OFF", "Toggle 'Hey VISION' / 'Hi VISION' wake word", self._toggle_wake, enabled=True)
         self._util_motion_btn = _ubtn("◌ Motion", "Toggle Reduced Motion Mode", self._toggle_reduced_motion, enabled=True)
+        _ubtn("⚙ Settings", "Customise Assistant, Owner Name & HUD Colour", self._open_customize)
         _ubtn("⛶", "Toggle Fullscreen [F11]", self._toggle_fullscreen)
         _ubtn("—", "Minimize Window", self.showMinimized)
 

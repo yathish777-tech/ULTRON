@@ -1,21 +1,31 @@
 """
-Center Stage Neuron / Holographic Sphere Reactor core and paired audio waveform bar widgets.
+BOSS-level 3D holographic command-center reactor core and 64px mirrored waveform.
 
-Painted cleanly with PyQt6 QPainter; reacts smoothly to HUD states:
-STANDBY, LISTENING, PTT, WAKE, SPEAKING, THINKING, PROCESSING, MUTED, ERROR,
-and live audio RMS levels.
+Features:
+1. Real 3D rotating wireframe sphere (bright front hemisphere, faint back hemisphere)
+2. Three tilted 3D orbit rings with glowing satellites and fading trails
+3. Pulsing plasma core with rotating geometric lattice and crisp VISION label
+4. 128 audio-reactive radial bars + shockwave rings on loud speech
+5. Outer synaptic particle network + data packets flowing into the core (speed tied to net rates)
+6. Six larger glass module nodes (Voice, Vision, Memory, Plugins, Web, System) with circuit pulses
+7. Animated CPU, MEM, GPU, NET telemetry arcs with clear 13px non-overlapping labels
+8. Tall 64px mirrored multi-layer gradient waveform
+9. Distinct states (idle, listening, thinking, speaking, muted, error)
+10. Smooth boot-up assembly animation (rings & nodes assemble around the core)
+11. Cached static grid & corner brackets, adaptive 60/15 FPS, respects Calm mode.
 """
 from __future__ import annotations
 
 import io
 import math
 import random
-import time
 
 from PyQt6.QtCore import QPointF, QRectF, Qt, QTimer
 from PyQt6.QtGui import (
     QBrush,
     QColor,
+    QFont,
+    QLinearGradient,
     QPainter,
     QPainterPath,
     QPen,
@@ -33,65 +43,98 @@ from PyQt6.QtWidgets import (
 
 from .neuron_theme import (
     DESIGN_TOKENS,
+    FONT_UI_FAMILY,
     NEURON_THEME,
-    build_badge_stylesheet,
-    build_panel_stylesheet,
+    build_chip_stylesheet,
     get_motion_interval_ms,
     get_semantic_colors,
     get_state_badge,
-    mono_font,
     normalize_core_state,
     qcol,
     resolve_hud_state,
-    ui_font,
 )
 
-_L3_MODULES: tuple[tuple[str, float], ...] = (
-    ("Voice", 150.0),
-    ("Vision", 210.0),
-    ("Memory", 30.0),
-    ("Plugins", -30.0),
-    ("Web", 90.0),
-    ("System", -90.0),
+_MODULES: tuple[tuple[str, float], ...] = (
+    ("Voice", 180.0),
+    ("Vision", 138.0),
+    ("Memory", 42.0),
+    ("Plugins", 0.0),
+    ("Web", -42.0),
+    ("System", -138.0),
 )
+
+
+def _pixel_font(family: str, px: int, bold: bool = False) -> QFont:
+    f = QFont(family)
+    f.setPixelSize(max(12, int(px)))
+    f.setWeight(QFont.Weight.DemiBold if bold else QFont.Weight.Normal)
+    return f
 
 
 def _project_3d(
-    x: float,
-    y: float,
-    z: float,
-    cx: float,
-    cy: float,
-    radius: float,
-    yaw: float,
-    pitch: float,
-    fov: float = 3.2,
+    x: float, y: float, z: float,
+    cx: float, cy: float, radius: float,
+    yaw: float, pitch: float, fov: float = 3.2,
 ) -> tuple[float, float, float]:
-    """Rotate (x, y, z) by yaw/pitch and project onto 2D screen coordinates."""
     cyw, syw = math.cos(yaw), math.sin(yaw)
     x1 = x * cyw + z * syw
     z1 = -x * syw + z * cyw
-
     cp, sp = math.cos(pitch), math.sin(pitch)
     y2 = y * cp - z1 * sp
     z2 = y * sp + z1 * cp
-
-    denom = max(0.6, fov + z2)
-    persp = fov / denom
+    persp = fov / max(0.6, fov + z2)
     return cx + x1 * radius * persp, cy + y2 * radius * persp, z2
 
 
-class NeuronReactorWidget(QWidget):
-    """
-    Animated 3D Holographic Sphere / Neuron Reactor core painted with QPainter.
+def _draw_module_icon(p: QPainter, name: str, cx: float, cy: float, r: float, col: QColor) -> None:
+    """Minimal consistent 1.3px geometric line-icon (no emoji)."""
+    p.save()
+    p.setBrush(Qt.BrushStyle.NoBrush)
+    pen = QPen(col, 1.35)
+    pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+    pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+    p.setPen(pen)
+    if name == "Voice":
+        p.drawRoundedRect(QRectF(cx - r * 0.35, cy - r * 0.72, r * 0.7, r * 0.95), r * 0.35, r * 0.35)
+        p.drawArc(QRectF(cx - r * 0.62, cy - r * 0.38, r * 1.24, r * 0.95), 180 * 16, 180 * 16)
+        p.drawLine(QPointF(cx, cy + r * 0.56), QPointF(cx, cy + r * 0.85))
+    elif name == "Vision":
+        path = QPainterPath(QPointF(cx - r * 0.9, cy))
+        path.quadTo(QPointF(cx, cy - r * 0.72), QPointF(cx + r * 0.9, cy))
+        path.quadTo(QPointF(cx, cy + r * 0.72), QPointF(cx - r * 0.9, cy))
+        p.drawPath(path)
+        p.drawEllipse(QPointF(cx, cy), r * 0.28, r * 0.28)
+    elif name == "Memory":
+        p.drawRoundedRect(QRectF(cx - r * 0.62, cy - r * 0.62, r * 1.24, r * 1.24), 2.0, 2.0)
+        p.drawLine(QPointF(cx - r * 0.3, cy - r * 0.2), QPointF(cx + r * 0.3, cy - r * 0.2))
+        p.drawLine(QPointF(cx - r * 0.3, cy + r * 0.22), QPointF(cx + r * 0.3, cy + r * 0.22))
+    elif name == "Plugins":
+        pts = [
+            QPointF(cx + r * 0.78 * math.cos(i * math.pi / 3.0), cy + r * 0.78 * math.sin(i * math.pi / 3.0))
+            for i in range(6)
+        ]
+        hp = QPainterPath(pts[0])
+        for pt in pts[1:]:
+            hp.lineTo(pt)
+        hp.closeSubpath()
+        p.drawPath(hp)
+        p.drawEllipse(QPointF(cx, cy), r * 0.22, r * 0.22)
+    elif name == "Web":
+        p.drawEllipse(QPointF(cx, cy), r * 0.78, r * 0.78)
+        p.drawEllipse(QPointF(cx, cy), r * 0.36, r * 0.78)
+        p.drawLine(QPointF(cx - r * 0.76, cy), QPointF(cx + r * 0.76, cy))
+    else:  # System
+        p.drawRect(QRectF(cx - r * 0.52, cy - r * 0.52, r * 1.04, r * 1.04))
+        for off in (-0.25, 0.25):
+            p.drawLine(QPointF(cx + off * r, cy - r * 0.85), QPointF(cx + off * r, cy - r * 0.52))
+            p.drawLine(QPointF(cx + off * r, cy + r * 0.52), QPointF(cx + off * r, cy + r * 0.85))
+            p.drawLine(QPointF(cx - r * 0.85, cy + off * r), QPointF(cx - r * 0.52, cy + off * r))
+            p.drawLine(QPointF(cx + r * 0.52, cy + off * r), QPointF(cx + r * 0.85, cy + off * r))
+    p.restore()
 
-    Features:
-    - 3D-projected wireframe sphere (meridians & parallels) with perspective tilt
-    - Nested 3D orbital rings with segmented glowing arcs and leading energy nodes
-    - Outer holographic telemetry ticks, radial spike bursts, and CPU/MEM/NET readouts
-    - Deterministic seeded glowing particle trails via pre-rendered radial glow sprites
-    - State-reactive and audio-RMS-reactive core bloom, rotation speed, and expansion
-    """
+
+class NeuronReactorWidget(QWidget):
+    """BOSS-level 3D holographic command-center reactor core painted with QPainter."""
 
     def __init__(
         self,
@@ -102,7 +145,7 @@ class NeuronReactorWidget(QWidget):
     ):
         super().__init__(parent)
         self.setAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent)
-        self.setMinimumSize(300, 280)
+        self.setMinimumSize(360, 320)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
 
         self._theme = dict(theme or NEURON_THEME)
@@ -111,7 +154,7 @@ class NeuronReactorWidget(QWidget):
         self.state = "STANDBY"
         self._assistant_name = assistant_name
 
-        # Radial telemetry values
+        # Telemetry
         self._cpu_pct = 0.0
         self._mem_pct = 0.0
         self._gpu_pct = -1.0
@@ -120,73 +163,40 @@ class NeuronReactorWidget(QWidget):
         self._net_tx_kbps = 0.0
         self._net_label = "0KB/s"
 
-        # Phase 2 architectural core state
+        # Audio & motion
         self._reduced_motion = False
-        self._static_cache: QPixmap | None = None
-        self._voice_bars: list[float] = [0.06] * 96
+        self._rms_raw = 0.0
+        self._rms_smooth = 0.0
+        self._tick = 0
+        self._phase = 0.0
+        self._yaw = 0.0
+        self._breath = 0.0
+        self._boot = 0.0  # 0.0 -> 1.0 assembly animation
+        self._orbit_angles = [0.0, 120.0, 240.0]
+        self._bars = [0.06] * 128
+        self._shockwaves: list[float] = []
         self._active_module: str = ""
         self._module_pulses: dict[str, float] = {}
 
-        # Audio RMS reactivity (0.0 .. 1.0)
-        self._rms_raw = 0.0
-        self._rms_smooth = 0.0
-
-        # Animation state
-        self._tick = 0
-        self._scale = 1.0
-        self._tgt_scale = 1.0
-        self._halo = 70.0
-        self._tgt_halo = 70.0
-        self._last_t = time.monotonic()
-        self._sphere_yaw = 0.0
-        self._scan = 0.0
-        self._scan2 = 180.0
-        self._rings = [0.0, 120.0, 240.0, 60.0]
-        self._pulses: list[float] = [0.0, 55.0]
-        self._particles: list[list[float]] = []
-
-        # Pre-rendered radial glow sprite cache: (hex_color, size_px) -> QPixmap
+        # Caches
+        self._bg_cache: QPixmap | None = None
         self._glow_cache: dict[tuple[str, int], QPixmap] = {}
 
-        # Deterministic outer radial spike pattern (72 sectors)
-        rng = random.Random(42)
-        self._outer_spikes: list[tuple[float, float]] = [
+        # Outer particle network nodes: (angle, r_norm, speed, depth)
+        rng = random.Random(2027)
+        self._net_nodes: list[tuple[float, float, float, float]] = [
             (
-                rng.uniform(0.012, 0.052) if i % 2 == 0 else rng.uniform(0.005, 0.022),
-                rng.uniform(0.35, 1.0),
+                (i / 24.0) * 2.0 * math.pi + rng.uniform(-0.12, 0.12),
+                rng.uniform(0.38, 0.62),
+                rng.uniform(0.002, 0.0055) * (1 if i % 2 == 0 else -1),
+                rng.uniform(0.4, 1.0),
             )
-            for i in range(72)
+            for i in range(24)
         ]
-
-        # Deterministic 3D orbital particle trails: (orbit_tilt_x, orbit_tilt_z, phase, radius_norm, speed)
-        self._orbit_particles: list[tuple[float, float, float, float, float]] = [
-            (
-                rng.uniform(-1.15, 1.15),
-                rng.uniform(-1.15, 1.15),
-                rng.uniform(0.0, 2.0 * math.pi),
-                rng.uniform(0.68, 1.04),
-                rng.uniform(0.018, 0.048) * (1 if i % 2 == 0 else -1),
-            )
-            for i in range(34)
-        ]
-
-        # Subtle radiating synaptic filaments (left & right wings fanning from the sphere)
-        self._syn_wings: list[tuple[list[tuple[float, float]], list[tuple[int, int]]]] = self._build_synaptic_wings()
-
-        # Precomputed curved Bezier dendrite pathways: (inner_ang, outer_ang, ctrl_ang_off)
-        d_rng = random.Random(2027)
-        self._dendrites: list[tuple[float, float, float]] = [
-            (
-                (i / 14.0) * 2.0 * math.pi + d_rng.uniform(-0.10, 0.10),
-                (i / 14.0) * 2.0 * math.pi + d_rng.uniform(-0.26, 0.26),
-                d_rng.uniform(-0.34, 0.34),
-            )
-            for i in range(14)
-        ]
-        # Traveling action-potential impulses along dendrites: [dendrite_idx, t, dir, speed]
-        self._impulses: list[list[float]] = [
-            [float(i * 2 % len(self._dendrites)), d_rng.random(), 1.0 if i % 2 == 0 else -1.0, 0.025]
-            for i in range(4)
+        # Flowing data packets toward core: [node_idx, t (1.0 -> 0.0), speed]
+        self._data_packets: list[list[float]] = [
+            [float(i * 3 % len(self._net_nodes)), rng.random(), rng.uniform(0.014, 0.028)]
+            for i in range(10)
         ]
 
         self._face_px: QPixmap | None = None
@@ -195,68 +205,72 @@ class NeuronReactorWidget(QWidget):
 
         self._tmr = QTimer(self)
         self._tmr.timeout.connect(self._step)
-        self._tmr.start(33)  # ~30 FPS bounded interval
+        self._tmr.start(get_motion_interval_ms(self.state))
+
+    def _pair_colors(self, t: dict[str, str], core: str) -> tuple[str, str, str]:
+        """Return (primary, secondary, highlight) matching each theme's core palette."""
+        sem = get_semantic_colors(t)
+        if core == "error":
+            return sem["error"], "#f97316", "#fecaca"
+        if core == "muted":
+            return sem["muted"], "#64748b", "#cbd5e1"
+        name = t.get("NAME", "neuron")
+        if name == "holo-amber":
+            # Dark Blue + Yellow command-center palette
+            return "#facc15", "#2563eb", "#fef9c3"
+        if name == "arc-cyan":
+            return "#00d4ff", "#ff6b00", "#d8f8ff"
+        return "#22d3ee", "#f59e0b", "#f1f5f9"
+
+    def _tri_colors(self, t: dict[str, str], core: str) -> tuple[str, str, str, str]:
+        """Return (yellow_or_pri, deep_blue_or_acc, bright_blue_or_sec, highlight)."""
+        pri, sec, hi = self._pair_colors(t, core)
+        if core in ("error", "muted"):
+            return pri, pri, sec, hi
+        if t.get("NAME") == "holo-amber":
+            return "#facc15", "#1d4ed8", "#3b82f6", "#fef9c3"
+        if t.get("NAME") == "arc-cyan":
+            return "#00d4ff", "#ff6b00", "#38bdf8", "#d8f8ff"
+        return "#22d3ee", "#f59e0b", "#38bdf8", "#f1f5f9"
 
     def set_theme(self, theme: dict[str, str]) -> None:
         self._theme = dict(theme)
+        self._bg_cache = None
         self._glow_cache.clear()
-        self._static_cache = None
         self.update()
 
     def set_reduced_motion(self, enabled: bool) -> None:
         self._reduced_motion = bool(enabled)
         self._sync_timer_interval()
 
+    def replay_boot(self) -> None:
+        self._boot = 0.0
+
     def set_active_module(self, module_name: str) -> None:
-        """Highlight an L3 module node ('Voice', 'Vision', 'Memory', 'Plugins', 'Web', 'System')."""
         self._active_module = (module_name or "").strip().title()
         if self._active_module:
             self._module_pulses[self._active_module] = 0.0
 
     def pulse_module(self, module_name: str) -> None:
-        """Trigger a circuit pulse along an L3 module's orthogonal connector path."""
         name = (module_name or "").strip().title()
         if name:
             self._module_pulses[name] = 0.0
 
     def trigger_sonar_ripple(self) -> None:
-        """Spawn an expanding sonar ripple from the core (commands / network spikes)."""
         fw = min(self.width(), self.height())
-        if len(self._pulses) < 5:
-            self._pulses.append(fw * 0.14)
+        if len(self._shockwaves) < 4:
+            self._shockwaves.append(fw * 0.14)
 
     def set_network_rates(self, rx_kbps: float, tx_kbps: float) -> None:
-        """Update real RX/TX speeds and fire sonar ripple on sharp network spikes."""
         prev = self._net_rx_kbps + self._net_tx_kbps
         self._net_rx_kbps = max(0.0, float(rx_kbps))
         self._net_tx_kbps = max(0.0, float(tx_kbps))
         cur = self._net_rx_kbps + self._net_tx_kbps
-        if cur > 250.0 and cur > max(120.0, prev * 2.2):
+        if cur > 350.0 and cur > max(160.0, prev * 2.2):
             self.trigger_sonar_ripple()
 
-    def _sync_timer_interval(self) -> None:
-        if not hasattr(self, "_tmr"):
-            return
-        want = get_motion_interval_ms(
-            self.state,
-            muted=self.muted,
-            speaking=self.speaking,
-            reduced_motion=self._reduced_motion,
-        )
-        if self._tmr.interval() != want:
-            self._tmr.setInterval(want)
-
-    def resizeEvent(self, event) -> None:
-        self._static_cache = None
-        super().resizeEvent(event)
-
     def set_telemetry(
-        self,
-        cpu: float,
-        mem: float,
-        net_pct: float,
-        net_label: str = "",
-        gpu: float = -1.0,
+        self, cpu: float, mem: float, net_pct: float, net_label: str = "", gpu: float = -1.0
     ) -> None:
         self._cpu_pct = max(0.0, min(100.0, float(cpu)))
         self._mem_pct = max(0.0, min(100.0, float(mem)))
@@ -274,24 +288,22 @@ class NeuronReactorWidget(QWidget):
         core = normalize_core_state(self.state, muted=self.muted, speaking=self.speaking)
         if core in ("listening", "speaking"):
             self._active_module = "Voice"
+            if "Voice" not in self._module_pulses:
+                self._module_pulses["Voice"] = 0.0
         elif core == "idle" and self._active_module == "Voice":
             self._active_module = ""
         self._sync_timer_interval()
 
     def set_audio_level(self, rms: float) -> None:
-        """Update normalized audio RMS level in [0.0, 1.0] (thread-safe float write)."""
         try:
-            val = float(rms)
+            self._rms_raw = max(0.0, min(1.0, float(rms)))
         except (TypeError, ValueError):
-            val = 0.0
-        self._rms_raw = max(0.0, min(1.0, val))
+            self._rms_raw = 0.0
 
     def set_rms(self, rms: float) -> None:
-        """Alias for set_audio_level."""
         self.set_audio_level(rms)
 
     def stop(self) -> None:
-        """Stop animation timer cleanly."""
         if self._tmr.isActive():
             self._tmr.stop()
 
@@ -301,149 +313,29 @@ class NeuronReactorWidget(QWidget):
         super().hideEvent(event)
 
     def showEvent(self, event) -> None:
+        self._sync_timer_interval()
         if not self._tmr.isActive():
-            self._tmr.start(33)
+            self._tmr.start()
         super().showEvent(event)
 
-    def _build_synaptic_wings(
-        self,
-    ) -> list[tuple[list[tuple[float, float]], list[tuple[int, int]]]]:
-        """Build dense deterministic left/right radiating neural filament graphs in normalized offsets."""
-        rng = random.Random(77)
-        wings: list[tuple[list[tuple[float, float]], list[tuple[int, int]]]] = []
-        for side in (-1.0, 1.0):
-            # 4 layered columns fanning outward from sphere edge toward canvas margins
-            col_specs = [
-                (0.37, 7, (-0.34, 0.34)),
-                (0.53, 6, (-0.42, 0.42)),
-                (0.70, 5, (-0.38, 0.38)),
-                (0.86, 4, (-0.28, 0.28)),
-            ]
-            nodes: list[tuple[float, float]] = []
-            col_ranges: list[tuple[int, int]] = []
-            for base_x, count, (y_lo, y_hi) in col_specs:
-                start = len(nodes)
-                for i in range(count):
-                    t_frac = i / max(1, count - 1)
-                    ny = y_lo + (y_hi - y_lo) * t_frac + rng.uniform(-0.035, 0.035)
-                    nx = side * (base_x + rng.uniform(-0.025, 0.025))
-                    nodes.append((nx, ny))
-                col_ranges.append((start, len(nodes)))
+    def resizeEvent(self, event) -> None:
+        self._bg_cache = None
+        super().resizeEvent(event)
 
-            edges: list[tuple[int, int]] = []
-            for c_idx in range(len(col_ranges) - 1):
-                s0, e0 = col_ranges[c_idx]
-                s1, e1 = col_ranges[c_idx + 1]
-                for i in range(s0, e0):
-                    for j in range(s1, e1):
-                        if abs(nodes[i][1] - nodes[j][1]) < 0.24:
-                            edges.append((i, j))
-            # Subtle intra-column vertical links for neural lattice richness
-            for s, e in col_ranges[:2]:
-                for i in range(s, e - 1):
-                    if rng.random() < 0.45:
-                        edges.append((i, i + 1))
-            wings.append((nodes, edges))
-        return wings
-
-    def _paint_dendrites_and_impulses(
-        self,
-        p: QPainter,
-        cx: float,
-        cy: float,
-        fw: float,
-        core_col: str,
-        sec_col: str,
-        hud_state: str,
-    ) -> None:
-        """Draw curved quadratic-Bezier dendrites and glowing action-potential impulses."""
-        r_in = fw * 0.215
-        r_out = fw * 0.445
-        r_ctrl = (r_in + r_out) * 0.52
-        rot = self._sphere_yaw * 0.35
-        base_alpha = 20 if hud_state == "MUTED" else int(52 + self._rms_smooth * 44)
-        node_spr = self._get_glow_sprite(core_col, 10)
-        imp_spr = self._get_glow_sprite(self._theme["WHITE"] if hud_state == "SPEAKING" else core_col, 14)
-
-        geom: list[tuple[QPointF, QPointF, QPointF]] = []
-        p.setBrush(Qt.BrushStyle.NoBrush)
-        for idx, (a_in, a_out, a_off) in enumerate(self._dendrites):
-            ai = a_in + rot
-            ao = a_out + rot * 0.6
-            ac = (ai + ao) * 0.5 + a_off
-            p0 = QPointF(cx + math.cos(ai) * r_in, cy + math.sin(ai) * r_in)
-            pc = QPointF(cx + math.cos(ac) * r_ctrl, cy + math.sin(ac) * r_ctrl)
-            p1 = QPointF(cx + math.cos(ao) * r_out, cy + math.sin(ao) * r_out)
-            geom.append((p0, pc, p1))
-
-            pulse = 0.55 + 0.45 * math.sin(self._tick * 0.07 + idx * 0.85)
-            path = QPainterPath(p0)
-            path.quadTo(pc, p1)
-            p.setPen(QPen(qcol(core_col if idx % 2 == 0 else sec_col, int(base_alpha * pulse)), 0.95))
-            p.drawPath(path)
-
-            if hud_state != "MUTED":
-                p.setOpacity(0.45 + 0.35 * pulse)
-                p.drawPixmap(int(p1.x() - 5), int(p1.y() - 5), node_spr)
-
-        # Draw traveling impulse packets along the exact quadratic Bezier curves
-        if hud_state != "MUTED" and geom:
-            for d_idx, t_pos, _direction, _spd in self._impulses:
-                gi = int(d_idx) % len(geom)
-                p0, pc, p1 = geom[gi]
-                tt = max(0.0, min(1.0, t_pos))
-                omt = 1.0 - tt
-                ix = omt * omt * p0.x() + 2.0 * omt * tt * pc.x() + tt * tt * p1.x()
-                iy = omt * omt * p0.y() + 2.0 * omt * tt * pc.y() + tt * tt * p1.y()
-                p.setOpacity(0.88 if hud_state != "STANDBY" else 0.62)
-                p.drawPixmap(int(ix - 7), int(iy - 7), imp_spr)
-        p.setOpacity(1.0)
-
-    def _paint_synaptic_wings(
-        self,
-        p: QPainter,
-        cx: float,
-        cy: float,
-        w: float,
-        h: float,
-        fw: float,
-        core_col: str,
-        sec_col: str,
-        hud_state: str,
-    ) -> None:
-        """Draw crisp amber/gold radiating synaptic filaments fanning out from the neural sphere."""
-        if w < fw * 1.15:
+    def _sync_timer_interval(self) -> None:
+        if not hasattr(self, "_tmr"):
             return
-        span_x = min(w * 0.49, fw * 0.92)
-        span_y = min(h * 0.86, fw * 0.92)
-        line_alpha = 26 if hud_state == "MUTED" else int(62 + self._rms_smooth * 46)
-        node_alpha = 0.30 if hud_state == "MUTED" else min(0.95, 0.62 + self._rms_smooth * 0.32)
-        spr_main = self._get_glow_sprite(core_col, 14)
-        spr_hot = self._get_glow_sprite(self._theme["WHITE"], 10)
+        want = get_motion_interval_ms(
+            self.state, muted=self.muted, speaking=self.speaking, reduced_motion=self._reduced_motion
+        )
+        if self._tmr.interval() != want:
+            self._tmr.setInterval(want)
 
-        for nodes, edges in self._syn_wings:
-            pts = [QPointF(cx + nx * span_x, cy + ny * span_y) for nx, ny in nodes]
-            for e_idx, (i, j) in enumerate(edges):
-                pulse = 0.50 + 0.50 * math.sin(self._tick * 0.065 + e_idx * 0.6)
-                a = int(line_alpha * pulse)
-                p.setPen(QPen(qcol(core_col if e_idx % 3 != 2 else sec_col, a), 1.0 if e_idx % 5 == 0 else 0.85))
-                p.drawLine(pts[i], pts[j])
-
-            for n_idx, pt in enumerate(pts):
-                pulse = 0.55 + 0.45 * math.sin(self._tick * 0.085 + n_idx * 0.8)
-                p.setOpacity(node_alpha * pulse)
-                p.drawPixmap(int(pt.x() - 7), int(pt.y() - 7), spr_main)
-                if n_idx % 3 == 0:
-                    p.drawPixmap(int(pt.x() - 5), int(pt.y() - 5), spr_hot)
-        p.setOpacity(1.0)
-
-    def _get_glow_sprite(self, hex_color: str, size_px: int = 18) -> QPixmap:
-        """Return a cached soft radial glow sprite to keep particle rendering fast."""
+    def _get_glow_sprite(self, hex_color: str, size_px: int = 16) -> QPixmap:
         key = (hex_color.lower(), size_px)
         px = self._glow_cache.get(key)
         if px is not None:
             return px
-
         px = QPixmap(size_px, size_px)
         px.fill(Qt.GlobalColor.transparent)
         gp = QPainter(px)
@@ -451,14 +343,13 @@ class NeuronReactorWidget(QWidget):
         c = size_px / 2.0
         grad = QRadialGradient(QPointF(c, c), c)
         grad.setColorAt(0.0, qcol("#ffffff", 240))
-        grad.setColorAt(0.28, qcol(hex_color, 210))
-        grad.setColorAt(0.65, qcol(hex_color, 75))
+        grad.setColorAt(0.32, qcol(hex_color, 195))
         grad.setColorAt(1.0, qcol(hex_color, 0))
         gp.setPen(Qt.PenStyle.NoPen)
         gp.setBrush(QBrush(grad))
         gp.drawEllipse(QRectF(0.0, 0.0, float(size_px), float(size_px)))
         gp.end()
-        if len(self._glow_cache) > 24:
+        if len(self._glow_cache) > 20:
             self._glow_cache.clear()
         self._glow_cache[key] = px
         return px
@@ -481,764 +372,471 @@ class NeuronReactorWidget(QWidget):
         except Exception:
             self._face_px = None
 
+    def _ensure_bg_cache(self, w: int, h: int, pri: str, sec: str) -> QPixmap:
+        """Cache background grid, corner brackets, and deep tri-color ambient glow."""
+        if self._bg_cache is not None and self._bg_cache.width() == w and self._bg_cache.height() == h:
+            return self._bg_cache
+        px = QPixmap(max(1, w), max(1, h))
+        px.fill(QColor(self._theme.get("BG", "#040711")))
+        bp = QPainter(px)
+        bp.setRenderHint(QPainter.RenderHint.Antialiasing)
+
+        cx, cy = w / 2.0, h / 2.0
+        c_yel, c_dblue, c_blu, _hi = self._tri_colors(self._theme, "idle")
+        # Deep dark-blue + warm yellow radial ambient wash
+        g1 = QRadialGradient(QPointF(cx, cy), max(w, h) * 0.50)
+        g1.setColorAt(0.0, qcol(c_yel, 34))
+        g1.setColorAt(0.45, qcol(c_dblue, 44))
+        g1.setColorAt(1.0, qcol(c_dblue, 0))
+        bp.fillRect(px.rect(), QBrush(g1))
+
+        g2 = QRadialGradient(QPointF(cx - w * 0.14, cy + h * 0.08), max(w, h) * 0.48)
+        g2.setColorAt(0.0, qcol(c_blu, 42))
+        g2.setColorAt(1.0, qcol(c_blu, 0))
+        bp.fillRect(px.rect(), QBrush(g2))
+
+        g3 = QRadialGradient(QPointF(cx + w * 0.14, cy - h * 0.06), max(w, h) * 0.44)
+        g3.setColorAt(0.0, qcol(c_dblue, 48))
+        g3.setColorAt(1.0, qcol(c_dblue, 0))
+        bp.fillRect(px.rect(), QBrush(g3))
+
+        # Subtle background grid
+        bp.setPen(QPen(qcol(c_blu, 24), 0.7))
+        for gx in range(0, w, 32):
+            bp.drawLine(gx, 0, gx, h)
+        for gy in range(0, h, 32):
+            bp.drawLine(0, gy, w, gy)
+
+        # Crisp corner brackets
+        m, bl = 14.0, 22.0
+        bp.setPen(QPen(qcol(c_yel, 185), 1.5))
+        for bx, by, dx, dy in (
+            (m, m, 1, 1), (w - m, m, -1, 1), (m, h - m, 1, -1), (w - m, h - m, -1, -1)
+        ):
+            bp.drawLine(QPointF(bx, by), QPointF(bx + dx * bl, by))
+            bp.drawLine(QPointF(bx, by), QPointF(bx, by + dy * bl))
+        bp.end()
+        self._bg_cache = px
+        return px
+
     def _step(self) -> None:
         win = self.window()
         if not self.isVisible() or (win is not None and win.isMinimized()):
             return
 
         self._tick += 1
-        hud_state = resolve_hud_state(self.state, muted=self.muted, speaking=self.speaking)
-        now = time.monotonic()
+        core = normalize_core_state(self.state, muted=self.muted, speaking=self.speaking)
+        motion = 0.35 if self._reduced_motion else 1.0
 
-        # Smooth RMS decay so voice spikes feel organic
-        self._rms_smooth += (self._rms_raw - self._rms_smooth) * 0.32
-        self._rms_raw *= 0.88
-        rms_boost = self._rms_smooth
+        # Boot-up assembly easing (0 -> 1)
+        if self._boot < 1.0:
+            self._boot = min(1.0, self._boot + (0.045 if not self._reduced_motion else 0.15))
 
-        interval = 0.14 if hud_state in ("SPEAKING", "PTT", "WAKE") else 0.45
-        if now - self._last_t > interval:
-            if hud_state == "SPEAKING":
-                self._tgt_scale = random.uniform(1.04, 1.12) + rms_boost * 0.06
-                self._tgt_halo = random.uniform(155, 205) + rms_boost * 40.0
-            elif hud_state in ("PTT", "WAKE"):
-                self._tgt_scale = random.uniform(1.02, 1.07) + rms_boost * 0.08
-                self._tgt_halo = random.uniform(135, 175) + rms_boost * 45.0
-            elif hud_state == "LISTENING":
-                self._tgt_scale = random.uniform(1.005, 1.028) + rms_boost * 0.04
-                self._tgt_halo = random.uniform(90, 120) + rms_boost * 25.0
-            elif hud_state in ("THINKING", "PROCESSING"):
-                self._tgt_scale = random.uniform(1.01, 1.04)
-                self._tgt_halo = random.uniform(100, 140)
-            elif hud_state == "MUTED":
-                self._tgt_scale = 0.985
-                self._tgt_halo = 30.0
-            elif hud_state == "ERROR":
-                self._tgt_scale = random.uniform(1.0, 1.04)
-                self._tgt_halo = random.uniform(95, 155)
-            else:  # STANDBY
-                self._tgt_scale = random.uniform(0.998, 1.010)
-                self._tgt_halo = random.uniform(64, 88)
-            self._last_t = now
-
-        lerp = 0.34 if hud_state in ("SPEAKING", "PTT", "WAKE") else 0.16
-        self._scale += (self._tgt_scale - self._scale) * lerp
-        self._halo += (self._tgt_halo - self._halo) * lerp
-
-        rms_spd = 1.0 + rms_boost * 0.95
-        if hud_state == "SPEAKING":
-            speeds = [2.2 * rms_spd, -1.6 * rms_spd, 3.1 * rms_spd, -1.1 * rms_spd]
-            scan_spd = (4.2, -2.8)
-            yaw_spd = 0.028 * rms_spd
-        elif hud_state in ("PTT", "WAKE"):
-            speeds = [1.8 * rms_spd, -1.3 * rms_spd, 2.5 * rms_spd, -0.95 * rms_spd]
-            scan_spd = (3.4, -2.2)
-            yaw_spd = 0.024 * rms_spd
-        elif hud_state in ("THINKING", "PROCESSING"):
-            speeds = [1.5, -1.1, 2.1, -0.8]
-            scan_spd = (3.1, -1.9)
-            yaw_spd = 0.022
-        elif hud_state == "LISTENING":
-            speeds = [1.05 * rms_spd, -0.7 * rms_spd, 1.55 * rms_spd, -0.55]
-            scan_spd = (2.1, -1.3)
-            yaw_spd = 0.014 * rms_spd
-        elif hud_state == "MUTED":
-            speeds = [0.25, -0.18, 0.38, -0.12]
-            scan_spd = (0.45, -0.3)
-            yaw_spd = 0.004
-        else:  # STANDBY / ERROR
-            speeds = [0.65, -0.45, 1.0, -0.38]
-            scan_spd = (1.35, -0.85)
-            yaw_spd = 0.010
-
-        for i, spd in enumerate(speeds):
-            self._rings[i] = (self._rings[i] + spd) % 360.0
-
-        self._sphere_yaw = (self._sphere_yaw + yaw_spd) % (2.0 * math.pi)
-        self._scan = (self._scan + scan_spd[0]) % 360.0
-        self._scan2 = (self._scan2 + scan_spd[1]) % 360.0
-
-        fw = min(self.width(), self.height())
-        lim = fw * 0.54
-        p_spd = (5.2 if hud_state in ("SPEAKING", "PTT", "WAKE") else 2.4) * rms_spd
-        self._pulses = [r + p_spd for r in self._pulses if r + p_spd < lim]
-        spawn_prob = (
-            0.10 if hud_state == "SPEAKING"
-            else 0.075 if hud_state in ("PTT", "WAKE", "LISTENING")
-            else 0.022
-        )
-        if hud_state != "MUTED" and len(self._pulses) < 3 and random.random() < spawn_prob:
-            self._pulses.append(fw * 0.14)
-
-        if hud_state in ("SPEAKING", "PTT", "WAKE") and (random.random() < 0.35 or rms_boost > 0.3):
-            cx, cy = self.width() / 2.0, self.height() / 2.0
-            ang = random.uniform(0, 2.0 * math.pi)
-            r_s = fw * 0.21
-            self._particles.append([
-                cx + math.cos(ang) * r_s,
-                cy + math.sin(ang) * r_s,
-                math.cos(ang) * random.uniform(1.1, 2.8) * rms_spd,
-                math.sin(ang) * random.uniform(1.1, 2.8) * rms_spd - 0.25,
-                1.0,
-            ])
-        self._particles = [
-            [pt[0] + pt[2], pt[1] + pt[3], pt[2] * 0.96, pt[3] * 0.96, pt[4] - 0.045]
-            for pt in self._particles
-            if pt[4] > 0
-        ]
-
-        # Update L2 96-bar radial voice ring with attack/release smoothing
         attack = float(DESIGN_TOKENS["motion"]["attack"])
         release = float(DESIGN_TOKENS["motion"]["release"])
-        n_vb = len(self._voice_bars)
-        for i in range(n_vb):
-            if hud_state == "MUTED":
-                tgt = 0.03
-            elif hud_state == "SPEAKING":
-                env = 0.45 + 0.55 * abs(math.sin((i / n_vb) * math.pi * 6.0 + self._tick * 0.20))
-                tgt = min(1.0, 0.14 + (0.48 + rms_boost * 0.55) * env * random.uniform(0.7, 1.15))
-            elif hud_state in ("LISTENING", "PTT", "WAKE"):
-                wave = 0.5 + 0.5 * math.sin(i * 0.35 + self._tick * 0.18)
-                tgt = min(1.0, 0.08 + rms_boost * 0.85 * (0.45 + 0.55 * wave))
-            elif hud_state in ("THINKING", "PROCESSING"):
-                wave = 0.5 + 0.5 * math.sin(i * 0.26 - self._tick * 0.28)
-                tgt = 0.07 + 0.30 * wave
-            else:
-                tgt = 0.05 + 0.04 * (0.5 + 0.5 * math.sin(i * 0.25 + self._tick * 0.06))
-            cur = self._voice_bars[i]
-            coeff = attack if tgt > cur else release
-            self._voice_bars[i] = cur + (tgt - cur) * coeff
+        self._rms_smooth += (self._rms_raw - self._rms_smooth) * (attack if self._rms_raw > self._rms_smooth else release)
+        self._rms_raw *= 0.87
+        rms = self._rms_smooth
 
-        # Advance L3 module circuit pulses
+        yaw_spd = {
+            "idle": 0.008, "listening": 0.014, "thinking": 0.036,
+            "speaking": 0.020, "muted": 0.002, "error": 0.018,
+        }.get(core, 0.008)
+        self._yaw = (self._yaw + yaw_spd * motion) % (2.0 * math.pi)
+        self._phase += 0.055 * motion
+        self._breath = 0.5 + 0.5 * math.sin(self._phase * 0.9)
+
+        orbit_spds = [1.4, -1.05, 1.85]
+        mult = 2.1 if core == "thinking" else 1.45 if core == "speaking" else 1.15 if core == "listening" else 0.25 if core == "muted" else 0.7
+        for i, sp in enumerate(orbit_spds):
+            self._orbit_angles[i] = (self._orbit_angles[i] + sp * mult * motion) % 360.0
+
+        # 128 audio-reactive radial bars
+        n = len(self._bars)
+        for i in range(n):
+            if core == "muted":
+                tgt = 0.02
+            elif core == "speaking":
+                env = 0.40 + 0.60 * abs(math.sin((i / n) * math.pi * 6.0 + self._phase * 1.9))
+                tgt = min(1.0, 0.14 + (0.48 + rms * 0.58) * env)
+            elif core == "listening":
+                wave = 0.5 + 0.5 * math.sin(i * 0.22 + self._phase * 1.6)
+                tgt = min(1.0, 0.12 + rms * 0.88 * (0.45 + 0.55 * wave))
+            elif core == "thinking":
+                tgt = 0.09 + 0.34 * (0.5 + 0.5 * math.sin(i * 0.18 - self._phase * 2.8))
+            elif core == "error":
+                tgt = 0.12 + 0.32 * abs(math.sin(i * 0.25 + self._phase * 2.4))
+            else:
+                tgt = 0.05 + 0.04 * (0.5 + 0.5 * math.sin(i * 0.16 + self._phase * 0.6))
+            cur = self._bars[i]
+            self._bars[i] = cur + (tgt - cur) * (attack if tgt > cur else release)
+
+        # Shockwave rings on loud speech
+        fw = min(self.width(), self.height())
+        lim = fw * 0.50
+        self._shockwaves = [r + 4.4 * motion for r in self._shockwaves if r + 4.4 * motion < lim]
+        if core == "speaking" and rms > 0.52 and len(self._shockwaves) < 3 and (self._tick % 14 == 0):
+            self._shockwaves.append(fw * 0.16)
+
+        # Flowing data packets tied to real network rates
+        net_total = self._net_rx_kbps + self._net_tx_kbps
+        net_mult = 1.0 + min(3.2, net_total / 350.0)
+        for pkt in self._data_packets:
+            pkt[1] -= pkt[2] * net_mult * motion
+            if pkt[1] <= 0.0:
+                pkt[1] = 1.0
+                pkt[0] = float(random.randrange(len(self._net_nodes)))
+
+        # Active module circuit pulses
         if self._module_pulses:
-            finished = []
+            done = []
             for m_name, pos in self._module_pulses.items():
-                nxt = pos + 0.045
+                nxt = pos + 0.032 * motion
                 if nxt >= 1.0:
-                    finished.append(m_name)
+                    if m_name == self._active_module and core != "muted":
+                        self._module_pulses[m_name] = 0.0
+                    else:
+                        done.append(m_name)
                 else:
                     self._module_pulses[m_name] = nxt
-            for m_name in finished:
+            for m_name in done:
                 del self._module_pulses[m_name]
 
-        # Advance traveling action-potential impulses along Bezier dendrites
-        if hud_state != "MUTED":
-            imp_spd_base = (
-                0.048 + rms_boost * 0.045 if hud_state == "SPEAKING"
-                else 0.056 if hud_state in ("THINKING", "PROCESSING")
-                else 0.036 + rms_boost * 0.030 if hud_state in ("LISTENING", "PTT", "WAKE")
-                else 0.016
-            )
-            target_count = (
-                12 if hud_state in ("THINKING", "PROCESSING")
-                else 10 if hud_state == "SPEAKING"
-                else 8 if hud_state in ("LISTENING", "PTT", "WAKE")
-                else 3
-            )
-            next_imps: list[list[float]] = []
-            for imp in self._impulses:
-                imp[1] += imp[2] * imp[3]
-                if 0.0 <= imp[1] <= 1.0:
-                    next_imps.append(imp)
-            while len(next_imps) < target_count:
-                d_idx = float(random.randrange(len(self._dendrites)))
-                if hud_state in ("LISTENING", "PTT", "WAKE"):
-                    direction, start_t = -1.0, 1.0  # converge inward on nucleus
-                elif hud_state == "SPEAKING":
-                    direction, start_t = 1.0, 0.0   # rhythmic outward waves
-                elif hud_state in ("THINKING", "PROCESSING"):
-                    direction = 1.0 if random.random() < 0.5 else -1.0
-                    start_t = 0.0 if direction > 0 else 1.0
-                else:
-                    direction = 1.0 if random.random() < 0.5 else -1.0
-                    start_t = 0.0 if direction > 0 else 1.0
-                next_imps.append([d_idx, start_t, direction, imp_spd_base * random.uniform(0.8, 1.25)])
-            self._impulses = next_imps
         self.update()
-
-    def _ensure_static_cache(self, w: int, h: int, t: dict[str, str]) -> QPixmap:
-        """Cache static L5 blueprint grid, corner brackets, and structural ticks."""
-        if (
-            self._static_cache is not None
-            and self._static_cache.width() == w
-            and self._static_cache.height() == h
-        ):
-            return self._static_cache
-
-        px = QPixmap(max(1, w), max(1, h))
-        px.fill(qcol(t["BG"]))
-        sp = QPainter(px)
-        sp.setRenderHint(QPainter.RenderHint.Antialiasing)
-
-        # L5 Blueprint grid (8px-aligned 32px major lines)
-        sp.setPen(QPen(qcol(t["GRID"], 120), 0.7))
-        for gx in range(0, w, 32):
-            sp.drawLine(gx, 0, gx, h)
-        for gy in range(0, h, 32):
-            sp.drawLine(0, gy, w, gy)
-
-        # Subtle center crosshair
-        cx, cy = w / 2.0, h / 2.0
-        sp.setPen(QPen(qcol(t["BORDER"], 110), 0.8))
-        sp.drawLine(QPointF(16.0, cy), QPointF(w - 16.0, cy))
-        sp.drawLine(QPointF(cx, 16.0), QPointF(cx, h - 16.0))
-
-        # Crisp corner brackets
-        margin = 14.0
-        bl = 20.0
-        sp.setPen(QPen(qcol(t["BORDER_B"], 205), 1.4))
-        for bx, by, dx, dy in (
-            (margin, margin, 1, 1),
-            (w - margin, margin, -1, 1),
-            (margin, h - margin, 1, -1),
-            (w - margin, h - margin, -1, -1),
-        ):
-            sp.drawLine(QPointF(bx, by), QPointF(bx + dx * bl, by))
-            sp.drawLine(QPointF(bx, by), QPointF(bx, by + dy * bl))
-
-        sp.setFont(mono_font(7))
-        sp.setPen(QPen(qcol(t["TEXT_DIM"], 155), 1))
-        sp.drawText(QRectF(margin + 6, margin + 4, 140, 14), Qt.AlignmentFlag.AlignLeft, "ARCH CORE · L1-L5")
-        sp.end()
-        self._static_cache = px
-        return px
 
     def paintEvent(self, _) -> None:
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
 
         t = self._theme
-        badge = get_state_badge(self.state, muted=self.muted, speaking=self.speaking, theme=t)
-        hud_state = badge["key"]
-        core_col = badge["core_accent"]
-        sec_col = badge["secondary"]
-        is_holo = t.get("NAME") == "holo-amber"
+        core = normalize_core_state(self.state, muted=self.muted, speaking=self.speaking)
+        pri, sec, hi = self._pair_colors(t, core)
+        boot_ease = 1.0 - (1.0 - self._boot) ** 3
 
         w, h = self.width(), self.height()
         cx, cy = w / 2.0, h / 2.0
         fw = min(w, h)
-        rms_boost = self._rms_smooth
 
-        # L5 Cached static blueprint backdrop
-        p.drawPixmap(0, 0, self._ensure_static_cache(w, h, t))
+        # 1. Cached dual-tone backdrop, grid & corner brackets
+        p.drawPixmap(0, 0, self._ensure_bg_cache(w, h, pri, sec))
 
-        # Volumetric radial aura glow (only active when not muted)
-        glow_alpha = (52 if is_holo else 36) if hud_state != "MUTED" else 14
-        glow_alpha = min(115, int(glow_alpha + rms_boost * 42))
-        bg_glow = QRadialGradient(QPointF(cx, cy), fw * 0.58)
-        bg_glow.setColorAt(0.0, qcol(core_col, glow_alpha))
-        bg_glow.setColorAt(0.42, qcol(sec_col, glow_alpha // 2))
-        bg_glow.setColorAt(1.0, qcol(t["BG"], 0))
-        p.fillRect(self.rect(), QBrush(bg_glow))
+        # 2. Outer particle network + flowing data packets into the core
+        self._paint_particle_network(p, cx, cy, fw, pri, sec, hi, core)
 
-        # Subtle radiating synaptic filaments behind the sphere
-        self._paint_synaptic_wings(p, cx, cy, float(w), float(h), float(fw), core_col, sec_col, hud_state)
-
-        # Curved Bezier dendrites + traveling action-potential impulses
-        self._paint_dendrites_and_impulses(p, cx, cy, float(fw), core_col, sec_col, hud_state)
-
-        # Outer radial holographic telemetry spikes & brackets
-        self._paint_outer_holo_spikes(p, cx, cy, fw, t, core_col, sec_col, hud_state)
-
-        # Expanding pulse ripples
-        for pr in self._pulses:
-            fade = max(0.0, 1.0 - pr / (fw * 0.54))
-            p.setPen(QPen(qcol(core_col, int(175 * fade)), 1.3))
+        # 3. Shockwave rings on loud speech / network spikes
+        for sr in self._shockwaves:
+            fade = max(0.0, 1.0 - sr / (fw * 0.50))
+            p.setPen(QPen(qcol(pri if core == "speaking" else sec, int(185 * fade)), 1.6))
             p.setBrush(Qt.BrushStyle.NoBrush)
-            p.drawEllipse(QRectF(cx - pr, cy - pr, pr * 2.0, pr * 2.0))
+            p.drawEllipse(QRectF(cx - sr, cy - sr, sr * 2.0, sr * 2.0))
 
-        # 3D-projected holographic wireframe sphere (meridians & parallels)
-        sphere_r = fw * 0.345 * (0.98 + 0.04 * (self._scale - 1.0) + rms_boost * 0.03)
-        self._paint_3d_sphere_wireframe(p, cx, cy, sphere_r, core_col, sec_col, hud_state)
+        # 4. Real 3D rotating wireframe sphere (bright front, faint back)
+        expand = 1.08 if core == "listening" else 1.04 + self._rms_smooth * 0.06 if core == "speaking" else 1.0 + 0.02 * self._breath
+        sphere_r = fw * 0.285 * expand * (0.45 + 0.55 * boot_ease)
+        self._paint_3d_sphere(p, cx, cy, sphere_r, pri, sec, core)
 
-        # Nested 3D-projected tilted orbital rings
-        self._paint_3d_orbital_rings(p, cx, cy, sphere_r * 1.12, core_col, sec_col, hud_state)
+        # 5. Three tilted 3D orbit rings with glowing satellites & trails
+        self._paint_orbit_rings(p, cx, cy, sphere_r * 1.18, pri, sec, hi, core)
 
-        # Outer radial telemetry arcs: L4 CPU, MEM, GPU, NET (with fixed bottom clearance)
-        self._paint_radial_readouts(p, cx, cy, fw, t, core_col)
+        # 6. 128 audio-reactive radial bars
+        self._paint_voice_bars(p, cx, cy, fw * (0.55 + 0.45 * boot_ease), pri, sec, hi, core)
 
-        # L2 Voice ring: 96 radial audio-reactive bars
-        self._paint_l2_voice_ring(p, cx, cy, fw, core_col, sec_col, hud_state)
+        # 7. Telemetry arcs (CPU, MEM, GPU, NET) with crisp 13px non-overlapping labels
+        self._paint_telemetry_arcs(p, cx, cy, float(h), fw, t, pri, sec, core)
 
-        # L3 Module ring: Voice, Vision, Memory, Plugins, Web, System + orthogonal circuit paths
-        self._paint_l3_module_ring(p, cx, cy, float(w), float(h), float(fw), t, core_col, hud_state)
+        # 8. Six larger glass module nodes with active circuit pulses
+        self._paint_module_nodes(p, cx, cy, float(w), float(h), fw, t, pri, sec, hi, core, boot_ease)
 
-        # Layered flat HUD scanner arcs & perimeter degree ticks
-        arc_specs = [
-            (0.41, 2.4, 96, 68, core_col),
-            (0.36, 1.6, 68, 44, sec_col if hud_state in ("SPEAKING", "THINKING", "PTT", "WAKE") or is_holo else t["PRI_DIM"]),
-        ]
-        for idx, (r_frac, width_r, arc_len, gap, col_hex) in enumerate(arc_specs):
-            ring_r = fw * r_frac
-            base = self._rings[idx]
-            alpha = max(35, min(230, int(self._halo * (0.95 - idx * 0.16))))
-            pen = QPen(qcol(col_hex, alpha), width_r)
-            pen.setCapStyle(Qt.PenCapStyle.RoundCap)
-            p.setPen(pen)
-            p.setBrush(Qt.BrushStyle.NoBrush)
-            rect = QRectF(cx - ring_r, cy - ring_r, ring_r * 2.0, ring_r * 2.0)
-            angle = base
-            while angle < base + 360.0:
-                p.drawArc(rect, int(angle * 16), int(arc_len * 16))
-                angle += arc_len + gap
+        # 9. Pulsing plasma core with rotating lattice and VISION text
+        self._paint_plasma_core(p, cx, cy, fw, pri, sec, hi, core)
 
-        sr = fw * 0.435
-        sa = max(40, min(245, int(self._halo * 1.35)))
-        ex = 76 if hud_state in ("SPEAKING", "PTT", "WAKE") else 48
-        srect = QRectF(cx - sr, cy - sr, sr * 2.0, sr * 2.0)
-        p.setPen(QPen(qcol(core_col, sa), 2.2))
-        p.drawArc(srect, int(self._scan * 16), int(ex * 16))
-        p.setPen(QPen(qcol(sec_col, sa // 2), 1.4))
-        p.drawArc(srect, int(self._scan2 * 16), int(ex * 16))
-
-        # Deterministic 3D orbital particle trails with pre-rendered glow sprites
-        self._paint_orbital_particles(p, cx, cy, sphere_r, core_col, sec_col, hud_state)
-
-        # Central luminous core (face image if available, else holographic reactor core)
-        self._paint_core(p, cx, cy, fw, t, core_col, sec_col, hud_state)
-
-        # Energetic radial burst particles
-        if self._particles:
-            sprite = self._get_glow_sprite(sec_col if hud_state == "SPEAKING" else core_col, 14)
-            for pt in self._particles:
-                p.setOpacity(max(0.0, min(1.0, pt[4])))
-                p.drawPixmap(int(pt[0] - 7), int(pt[1] - 7), sprite)
-            p.setOpacity(1.0)
-
-        # Subtle HUD corner brackets
-        margin = 14.0
-        bl = 18.0
-        p.setPen(QPen(qcol(t["BORDER_B"], 190), 1.5))
-        for bx, by, dx, dy in (
-            (margin, margin, 1, 1),
-            (w - margin, margin, -1, 1),
-            (margin, h - margin, 1, -1),
-            (w - margin, h - margin, -1, -1),
-        ):
-            p.drawLine(QPointF(bx, by), QPointF(bx + dx * bl, by))
-            p.drawLine(QPointF(bx, by), QPointF(bx, by + dy * bl))
-
-    def _paint_outer_holo_spikes(
-        self,
-        p: QPainter,
-        cx: float,
-        cy: float,
-        fw: float,
-        t: dict[str, str],
-        core_col: str,
-        sec_col: str,
-        hud_state: str,
+    def _paint_particle_network(
+        self, p: QPainter, cx: float, cy: float, fw: float,
+        pri: str, sec: str, hi: str, core: str,
     ) -> None:
-        """Draw segmented outer holographic telemetry ticks and radial spike bursts."""
-        base_r = fw * 0.395
-        rot_deg = self._rings[0] * 0.35
-        rms_scale = 1.0 + self._rms_smooth * 0.55
-        base_alpha = 70 if hud_state == "MUTED" else 165
+        pts: list[QPointF] = []
+        for ang0, r_norm, spd, depth in self._net_nodes:
+            ang = ang0 + self._tick * spd * (0.35 if self._reduced_motion else 1.0)
+            pts.append(QPointF(cx + math.cos(ang) * fw * r_norm * 1.16, cy + math.sin(ang) * fw * r_norm * 0.90))
 
-        for idx, (spike_len_norm, intensity) in enumerate(self._outer_spikes):
-            deg = idx * 5.0 + rot_deg
-            rad = math.radians(deg)
-            ca, sa = math.cos(rad), math.sin(rad)
-            r_in = base_r
-            r_out = base_r + fw * spike_len_norm * rms_scale
-            col = core_col if idx % 3 != 0 else sec_col
-            p.setPen(QPen(qcol(col, int(base_alpha * intensity)), 1.3 if idx % 6 == 0 else 0.9))
-            p.drawLine(
-                QPointF(cx + r_in * ca, cy - r_in * sa),
-                QPointF(cx + r_out * ca, cy - r_out * sa),
-            )
+        link_alpha = 18 if core == "muted" else 56
+        for i in range(len(pts)):
+            for j in range(i + 1, len(pts)):
+                if math.hypot(pts[i].x() - pts[j].x(), pts[i].y() - pts[j].y()) < fw * 0.28:
+                    p.setPen(QPen(qcol(pri if (i + j) % 2 == 0 else sec, link_alpha), 0.8))
+                    p.drawLine(pts[i], pts[j])
 
-    def _paint_3d_sphere_wireframe(
-        self,
-        p: QPainter,
-        cx: float,
-        cy: float,
-        radius: float,
-        core_col: str,
-        sec_col: str,
-        hud_state: str,
+        # Faint spokes + glowing packets flowing INTO the core
+        spr = self._get_glow_sprite(sec, 12)
+        for idx, t_pos, _spd in self._data_packets:
+            ni = int(idx) % len(pts)
+            outer = pts[ni]
+            p.setPen(QPen(qcol(sec, 24 if core == "muted" else 42), 0.7))
+            p.drawLine(outer, QPointF(cx, cy))
+            if core != "muted":
+                px = cx + (outer.x() - cx) * t_pos
+                py = cy + (outer.y() - cy) * t_pos
+                p.setOpacity(0.85)
+                p.drawPixmap(int(px - 6), int(py - 6), spr)
+        p.setOpacity(1.0)
+
+        p.setPen(Qt.PenStyle.NoPen)
+        for i, pt in enumerate(pts):
+            p.setBrush(QBrush(qcol(pri if i % 2 == 0 else sec, 70 if core == "muted" else 165)))
+            p.drawEllipse(pt, 2.1, 2.1)
+
+    def _paint_3d_sphere(
+        self, p: QPainter, cx: float, cy: float, radius: float,
+        pri: str, sec: str, core: str,
     ) -> None:
-        """Draw 3D-projected latitude parallels and longitude meridians."""
-        yaw = self._sphere_yaw
-        pitch = 0.28 + 0.08 * math.sin(self._tick * 0.025)
-        front_alpha = 45 if hud_state == "MUTED" else 125
-        back_alpha = 18 if hud_state == "MUTED" else 42
+        pitch = 0.30 + 0.06 * math.sin(self._phase * 0.4)
+        front_a = 45 if core == "muted" else 165
+        back_a = 16 if core == "muted" else 38
         steps = 28
 
-        # Latitude parallels
-        for lat_deg in (-52, -26, 0, 26, 52):
+        for lat_deg in (-54, -27, 0, 27, 54):
             lat = math.radians(lat_deg)
-            clat, slat = math.cos(lat), math.sin(lat)
-            col = core_col if lat_deg == 0 else sec_col
+            cl, sl = math.cos(lat), math.sin(lat)
+            col = pri if lat_deg == 0 else sec
             prev = None
             for s in range(steps + 1):
                 lon = (s / steps) * 2.0 * math.pi
-                px, py, pz = _project_3d(
-                    clat * math.cos(lon),
-                    slat,
-                    clat * math.sin(lon),
-                    cx, cy, radius, yaw, pitch,
-                )
+                px, py, pz = _project_3d(cl * math.cos(lon), sl, cl * math.sin(lon), cx, cy, radius, self._yaw, pitch)
                 if prev is not None:
-                    alpha = front_alpha if pz >= 0 else back_alpha
-                    p.setPen(QPen(qcol(col, alpha), 1.05 if lat_deg == 0 else 0.8))
+                    p.setPen(QPen(qcol(col, front_a if pz >= 0 else back_a), 1.25 if pz >= 0 else 0.75))
                     p.drawLine(QPointF(prev[0], prev[1]), QPointF(px, py))
                 prev = (px, py, pz)
 
-        # Longitude meridians
         for m in range(6):
             lon = m * (math.pi / 3.0)
             clon, slon = math.cos(lon), math.sin(lon)
             prev = None
             for s in range(steps + 1):
                 lat = (s / steps) * 2.0 * math.pi
-                clat, slat = math.cos(lat), math.sin(lat)
-                px, py, pz = _project_3d(
-                    clat * clon,
-                    slat,
-                    clat * slon,
-                    cx, cy, radius, yaw, pitch,
-                )
+                cl, sl = math.cos(lat), math.sin(lat)
+                px, py, pz = _project_3d(cl * clon, sl, cl * slon, cx, cy, radius, self._yaw, pitch)
                 if prev is not None:
-                    alpha = front_alpha if pz >= 0 else back_alpha
-                    p.setPen(QPen(qcol(core_col, alpha), 0.85))
+                    p.setPen(QPen(qcol(pri if m % 2 == 0 else sec, front_a if pz >= 0 else back_a), 1.1 if pz >= 0 else 0.7))
                     p.drawLine(QPointF(prev[0], prev[1]), QPointF(px, py))
                 prev = (px, py, pz)
 
-    def _paint_3d_orbital_rings(
-        self,
-        p: QPainter,
-        cx: float,
-        cy: float,
-        radius: float,
-        core_col: str,
-        sec_col: str,
-        hud_state: str,
+    def _paint_orbit_rings(
+        self, p: QPainter, cx: float, cy: float, radius: float,
+        pri: str, sec: str, hi: str, core: str,
     ) -> None:
-        """Draw nested 3D-tilted orbital rings with glowing leading nodes."""
-        orbits = [
-            (0.24, 0.16, 0, core_col, 1.8),
-            (-0.58, 0.42, 1, sec_col, 1.4),
-            (0.84, -0.50, 2, core_col, 1.3),
-            (-1.05, -0.25, 3, sec_col, 1.1),
-        ]
-        steps = 40
-        alpha_front = 65 if hud_state == "MUTED" else 205
-        alpha_back = 25 if hud_state == "MUTED" else 65
-        glow_sprite = self._get_glow_sprite(core_col, 18)
+        c_yel, c_red, c_blu, _hi = self._tri_colors(self._theme, core)
+        orbits = ((0.32, 0.24, 0, c_yel), (-0.64, 0.45, 1, c_red), (0.88, -0.48, 2, c_blu))
+        steps = 44
+        sprites = (
+            self._get_glow_sprite(c_yel, 18),
+            self._get_glow_sprite(c_red, 18),
+            self._get_glow_sprite(c_blu, 18),
+        )
 
-        for tilt_x, tilt_z, r_idx, col, pen_w in orbits:
-            phase = math.radians(self._rings[r_idx])
-            cx_t, sx_t = math.cos(tilt_x), math.sin(tilt_x)
-            cz_t, sz_t = math.cos(tilt_z), math.sin(tilt_z)
+        for tx, tz, idx, col in orbits:
+            cxt, sxt = math.cos(tx), math.sin(tx)
+            czt, szt = math.cos(tz), math.sin(tz)
+            phase = math.radians(self._orbit_angles[idx])
             prev = None
-            lead_pt = None
+            sat_trail: list[tuple[float, float, float]] = []
 
             for s in range(steps + 1):
                 ang = phase + (s / steps) * 2.0 * math.pi
-                lx = math.cos(ang)
-                lz = math.sin(ang)
-                # Tilt around X then Z
-                y1 = -lz * sx_t
-                z1 = lz * cx_t
-                x2 = lx * cz_t - y1 * sz_t
-                y2 = lx * sz_t + y1 * cz_t
-                px, py, pz = _project_3d(x2, y2, z1, cx, cy, radius, 0.0, 0.0)
-                if s == 0:
-                    lead_pt = (px, py, pz)
-                if prev is not None and (s % 9 != 8):
-                    alpha = alpha_front if pz >= 0 else alpha_back
-                    p.setPen(QPen(qcol(col, alpha), pen_w))
-                    p.drawLine(QPointF(prev[0], prev[1]), QPointF(px, py))
-                prev = (px, py, pz)
+                lx, lz = math.cos(ang), math.sin(ang)
+                y1, z1 = -lz * sxt, lz * cxt
+                x2, y2 = lx * czt - y1 * szt, lx * szt + y1 * czt
+                pt = _project_3d(x2, y2, z1, cx, cy, radius, 0.0, 0.0)
+                if s < 5:
+                    sat_trail.append(pt)
+                if prev is not None:
+                    alpha = (195 if pt[2] >= 0 else 52) if core != "muted" else 38
+                    p.setPen(QPen(qcol(col, alpha), 1.6 if pt[2] >= 0 else 0.9))
+                    p.drawLine(QPointF(prev[0], prev[1]), QPointF(pt[0], pt[1]))
+                prev = pt
 
-            if lead_pt is not None and hud_state != "MUTED":
-                p.setOpacity(0.95 if lead_pt[2] >= 0 else 0.45)
-                p.drawPixmap(int(lead_pt[0] - 9), int(lead_pt[1] - 9), glow_sprite)
-                p.setOpacity(1.0)
+            if core != "muted" and sat_trail:
+                for ti in range(len(sat_trail) - 1, 0, -1):
+                    a = int(180 * (1.0 - ti / len(sat_trail)))
+                    p.setPen(QPen(qcol(hi, a), 2.2))
+                    p.drawLine(QPointF(sat_trail[ti][0], sat_trail[ti][1]), QPointF(sat_trail[ti - 1][0], sat_trail[ti - 1][1]))
+                head = sat_trail[0]
+                p.drawPixmap(int(head[0] - 9), int(head[1] - 9), sprites[idx])
 
-    def _paint_orbital_particles(
-        self,
-        p: QPainter,
-        cx: float,
-        cy: float,
-        radius: float,
-        core_col: str,
-        sec_col: str,
-        hud_state: str,
+    def _paint_voice_bars(
+        self, p: QPainter, cx: float, cy: float, fw: float,
+        pri: str, sec: str, hi: str, core: str,
     ) -> None:
-        """Draw deterministic seeded 3D orbital particle trails using glow sprites."""
-        if hud_state == "MUTED":
-            return
-        spd_mult = 1.6 if hud_state in ("SPEAKING", "PTT", "WAKE") else 1.0
-        spd_mult += self._rms_smooth * 0.8
-        spr_main = self._get_glow_sprite(core_col, 14)
-        spr_sec = self._get_glow_sprite(sec_col, 14)
-
-        for idx, (tilt_x, tilt_z, phase0, r_norm, spd) in enumerate(self._orbit_particles):
-            cx_t, sx_t = math.cos(tilt_x), math.sin(tilt_x)
-            cz_t, sz_t = math.cos(tilt_z), math.sin(tilt_z)
-            ang = phase0 + self._tick * spd * spd_mult
-
-            # Short 2-segment trail behind the particle
-            trail_pts: list[tuple[float, float, float]] = []
-            for k in range(3):
-                a = ang - k * (0.11 if spd >= 0 else -0.11)
-                lx, lz = math.cos(a), math.sin(a)
-                y1 = -lz * sx_t
-                z1 = lz * cx_t
-                x2 = lx * cz_t - y1 * sz_t
-                y2 = lx * sz_t + y1 * cz_t
-                trail_pts.append(_project_3d(x2, y2, z1, cx, cy, radius * r_norm, 0.0, 0.0))
-
-            head = trail_pts[0]
-            depth_alpha = 0.9 if head[2] >= 0 else 0.38
-            p.setPen(QPen(qcol(core_col if idx % 2 == 0 else sec_col, int(140 * depth_alpha)), 1.1))
-            p.drawLine(QPointF(trail_pts[0][0], trail_pts[0][1]), QPointF(trail_pts[1][0], trail_pts[1][1]))
-            p.setPen(QPen(qcol(sec_col, int(70 * depth_alpha)), 0.8))
-            p.drawLine(QPointF(trail_pts[1][0], trail_pts[1][1]), QPointF(trail_pts[2][0], trail_pts[2][1]))
-
-            p.setOpacity(depth_alpha)
-            p.drawPixmap(int(head[0] - 7), int(head[1] - 7), spr_main if idx % 3 != 0 else spr_sec)
-        p.setOpacity(1.0)
-
-    def _paint_l2_voice_ring(
-        self,
-        p: QPainter,
-        cx: float,
-        cy: float,
-        fw: float,
-        core_col: str,
-        sec_col: str,
-        hud_state: str,
-    ) -> None:
-        """L2 Voice ring: 96 radial bars driven by smoothed audio amplitude."""
-        r_base = fw * 0.232
-        max_len = fw * 0.068
-        n = len(self._voice_bars)
-        alpha = 70 if hud_state == "MUTED" else 195
-        for i, amp in enumerate(self._voice_bars):
+        r_base = fw * 0.215
+        max_len = fw * 0.080
+        n = len(self._bars)
+        dim = core == "muted"
+        tri = self._tri_colors(self._theme, core)[:3]
+        for i, amp in enumerate(self._bars):
             ang = (i / n) * 2.0 * math.pi - math.pi / 2.0
             ca, sa = math.cos(ang), math.sin(ang)
-            bar_len = max(2.0, amp * max_len)
-            col = core_col if (hud_state != "SPEAKING" or i % 2 == 0) else sec_col
-            p.setPen(QPen(qcol(col, int(alpha * (0.45 + 0.55 * amp))), 1.4))
+            blen = max(2.2, amp * max_len)
+            col = tri[i % 3]
+            p.setPen(QPen(qcol(hi if (amp > 0.62 and not dim) else col, 65 if dim else int(125 + 125 * amp)), 1.45))
             p.drawLine(
                 QPointF(cx + r_base * ca, cy + r_base * sa),
-                QPointF(cx + (r_base + bar_len) * ca, cy + (r_base + bar_len) * sa),
+                QPointF(cx + (r_base + blen) * ca, cy + (r_base + blen) * sa),
             )
 
-    def _paint_l3_module_ring(
-        self,
-        p: QPainter,
-        cx: float,
-        cy: float,
-        w: float,
-        h: float,
-        fw: float,
-        t: dict[str, str],
-        core_col: str,
-        hud_state: str,
+    def _paint_telemetry_arcs(
+        self, p: QPainter, cx: float, cy: float, h: float, fw: float,
+        t: dict[str, str], pri: str, sec: str, core: str,
     ) -> None:
-        """L3 Module ring: 6 labeled nodes with orthogonal circuit paths to the core."""
-        if w < 380 or h < 300:
-            return
-        r_inner = fw * 0.255
-        r_outer_x = min(w * 0.41, fw * 0.62)
-        r_outer_y = min(h * 0.37, fw * 0.42)
-        sem = get_semantic_colors(t)
-        p.setFont(mono_font(7, bold=True))
-
-        for label, deg in _L3_MODULES:
-            rad = math.radians(deg)
-            ca, sa = math.cos(rad), math.sin(rad)
-            p0 = QPointF(cx + r_inner * ca, cy - r_inner * sa)
-            nx = cx + r_outer_x * ca
-            ny = cy - r_outer_y * sa
-            nx = max(46.0, min(w - 46.0, nx))
-            ny = max(24.0, min(h - 32.0, ny))
-            if label in ("Web", "System") and h < 340:
-                continue
-            elbow = QPointF((p0.x() + nx) * 0.5, ny)
-            node_pt = QPointF(nx, ny)
-
-            is_active = (label == self._active_module) or (label in self._module_pulses)
-            line_col = sem["normal"] if is_active else t["BORDER_A"]
-            line_alpha = 210 if is_active else 95
-
-            path = QPainterPath(p0)
-            path.lineTo(elbow)
-            path.lineTo(node_pt)
-            p.setBrush(Qt.BrushStyle.NoBrush)
-            p.setPen(QPen(qcol(line_col, line_alpha), 1.3 if is_active else 0.9))
-            p.drawPath(path)
-
-            if label in self._module_pulses and hud_state != "MUTED":
-                pt_t = self._module_pulses[label]
-                if pt_t < 0.5:
-                    f = pt_t * 2.0
-                    px = p0.x() + (elbow.x() - p0.x()) * f
-                    py = p0.y() + (elbow.y() - p0.y()) * f
-                else:
-                    f = (pt_t - 0.5) * 2.0
-                    px = elbow.x() + (node_pt.x() - elbow.x()) * f
-                    py = elbow.y() + (node_pt.y() - elbow.y()) * f
-                spr = self._get_glow_sprite(core_col, 12)
-                p.drawPixmap(int(px - 6), int(py - 6), spr)
-
-            pill_w, pill_h = 56.0, 16.0
-            pill = QRectF(nx - pill_w / 2.0, ny - pill_h / 2.0, pill_w, pill_h)
-            p.setBrush(QBrush(qcol(t["PANEL2"], 225)))
-            p.setPen(QPen(qcol(core_col if is_active else t["BORDER_B"], 225 if is_active else 155), 1.0))
-            p.drawRoundedRect(pill, 4.0, 4.0)
-            p.setPen(QPen(qcol(t["WHITE"] if is_active else t["TEXT_MED"], 240), 1))
-            p.drawText(pill, Qt.AlignmentFlag.AlignCenter, label.upper())
-
-    def _paint_radial_readouts(
-        self,
-        p: QPainter,
-        cx: float,
-        cy: float,
-        fw: float,
-        t: dict[str, str],
-        core_col: str,
-    ) -> None:
-        """L4 Telemetry ring: segmented CPU, MEM, GPU, NET arcs with fixed bottom NET clearance."""
-        r_arc = fw * 0.432
+        r_arc = fw * 0.415
         rect = QRectF(cx - r_arc, cy - r_arc, r_arc * 2.0, r_arc * 2.0)
         sem = get_semantic_colors(t)
         gpu_pct = self._gpu_pct if self._gpu_pct >= 0 else 0.0
         gpu_lbl = f"GPU {self._gpu_pct:.0f}%" if self._gpu_pct >= 0 else "GPU N/A"
 
-        readouts = [
-            (158, -50, self._cpu_pct, f"CPU {self._cpu_pct:.0f}%", sem["normal"], 133),
-            (72, -50, self._mem_pct, f"MEM {self._mem_pct:.0f}%", sem["warning"], 47),
-            (-16, -42, gpu_pct, gpu_lbl, sem["normal"], -37),
+        c_yel, c_red, c_blu, _hi = self._tri_colors(t, core)
+        items = (
+            (156, -42, self._cpu_pct, f"CPU {self._cpu_pct:.0f}%", c_blu, 126),
+            (110, -40, gpu_pct, gpu_lbl, c_red, 90),
+            (66, -42, self._mem_pct, f"MEM {self._mem_pct:.0f}%", c_yel, 54),
             (-64, -52, self._net_pct, f"NET {self._net_label}", sem["success"], -90),
-        ]
-
-        h_lim = float(self.height())
-        p.setFont(mono_font(7, bold=True))
-        for start_deg, span_deg, pct, label, col_hex, mid_deg in readouts:
-            track_pen = QPen(qcol(t["BORDER_A"], 150), 3.0)
-            track_pen.setCapStyle(Qt.PenCapStyle.RoundCap)
-            p.setPen(track_pen)
+        )
+        p.setFont(_pixel_font(FONT_UI_FAMILY, 13, bold=True))
+        for start, span, pct, label, col, mid in items:
+            pen = QPen(qcol(t["BORDER"], 150), 3.0)
+            pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+            p.setPen(pen)
             p.setBrush(Qt.BrushStyle.NoBrush)
-            p.drawArc(rect, int(start_deg * 16), int(span_deg * 16))
-
+            p.drawArc(rect, int(start * 16), int(span * 16))
             if pct > 0.5:
-                fill_span = span_deg * (pct / 100.0)
-                fill_pen = QPen(qcol(col_hex, 225), 3.2)
-                fill_pen.setCapStyle(Qt.PenCapStyle.RoundCap)
-                p.setPen(fill_pen)
-                p.drawArc(rect, int(start_deg * 16), int(fill_span * 16))
+                fp = QPen(qcol(col, 230), 3.4)
+                fp.setCapStyle(Qt.PenCapStyle.RoundCap)
+                p.setPen(fp)
+                p.drawArc(rect, int(start * 16), int(span * (pct / 100.0) * 16))
+            rad = math.radians(mid)
+            lr = r_arc + (22.0 if mid != -90 else 18.0)
+            lx = cx + lr * math.cos(rad)
+            ly = min(h - 14.0, max(14.0, cy - lr * math.sin(rad)))
+            p.setPen(QPen(qcol(col, 240), 1))
+            p.drawText(QRectF(lx - 60, ly - 10, 120, 20), Qt.AlignmentFlag.AlignCenter, label)
 
-            rad = math.radians(mid_deg)
-            lbl_r = r_arc + (18.0 if mid_deg != -90 else 13.0)
-            lx = cx + lbl_r * math.cos(rad)
-            ly = cy - lbl_r * math.sin(rad)
-            ly = min(h_lim - 12.0, max(12.0, ly))
-            p.setPen(QPen(qcol(col_hex, 235), 1))
-            p.drawText(
-                QRectF(lx - 48, ly - 8, 96, 16),
-                Qt.AlignmentFlag.AlignCenter,
-                label,
-            )
+    def _paint_module_nodes(
+        self, p: QPainter, cx: float, cy: float, w: float, h: float, fw: float,
+        t: dict[str, str], pri: str, sec: str, hi: str, core: str, boot_ease: float,
+    ) -> None:
+        if w < 420 or h < 300:
+            return
+        r_inner = fw * 0.27
+        rx = min(w * 0.42, fw * 0.72) * boot_ease
+        ry = min(h * 0.36, fw * 0.46) * boot_ease
+        p.setFont(_pixel_font(FONT_UI_FAMILY, 12, bold=True))
 
-    def _paint_core(
-        self,
-        p: QPainter,
-        cx: float,
-        cy: float,
-        fw: float,
-        t: dict[str, str],
-        core_col: str,
-        sec_col: str,
-        hud_state: str,
+        for label, deg in _MODULES:
+            rad = math.radians(deg)
+            ca, sa = math.cos(rad), math.sin(rad)
+            p0 = QPointF(cx + r_inner * ca, cy - r_inner * sa)
+            nx = max(68.0, min(w - 68.0, cx + rx * ca))
+            ny = max(34.0, min(h - 38.0, cy - ry * sa))
+            elbow = QPointF(cx + (nx - cx) * 0.65, ny)
+            node_pt = QPointF(nx, ny)
+
+            is_active = (label == self._active_module) and (core != "muted")
+            has_pulse = (label in self._module_pulses) and (core != "muted")
+
+            path = QPainterPath(p0)
+            path.lineTo(elbow)
+            path.lineTo(node_pt)
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.setPen(QPen(qcol(pri if (is_active or has_pulse) else sec, 195 if is_active else 65), 1.3 if is_active else 0.9))
+            p.drawPath(path)
+
+            if has_pulse:
+                tt = self._module_pulses[label]
+                if tt < 0.5:
+                    f = tt * 2.0
+                    px, py = p0.x() + (elbow.x() - p0.x()) * f, p0.y() + (elbow.y() - p0.y()) * f
+                else:
+                    f = (tt - 0.5) * 2.0
+                    px, py = elbow.x() + (node_pt.x() - elbow.x()) * f, elbow.y() + (node_pt.y() - elbow.y()) * f
+                p.drawPixmap(int(px - 8), int(py - 8), self._get_glow_sprite(pri, 16))
+
+            pw, ph = 112.0, 38.0
+            pill = QRectF(nx - pw / 2.0, ny - ph / 2.0, pw, ph)
+            g = QLinearGradient(pill.left(), pill.top(), pill.left(), pill.bottom())
+            g.setColorAt(0.0, qcol(t["PANEL2"], 230 if is_active else 198))
+            g.setColorAt(1.0, QColor(9, 11, 18, 232))
+            p.setBrush(QBrush(g))
+            p.setPen(QPen(qcol(pri if is_active else sec, 220 if is_active else 72), 1.15))
+            p.drawRoundedRect(pill, 12.0, 12.0)
+
+            p.setPen(QPen(QColor(255, 255, 255, 45 if is_active else 24), 0.9))
+            p.drawLine(QPointF(pill.left() + 10, pill.top() + 1), QPointF(pill.right() - 10, pill.top() + 1))
+
+            _draw_module_icon(p, label, pill.left() + 22.0, ny, 8.0, qcol(hi if is_active else sec, 240))
+            p.setPen(QPen(qcol(hi if is_active else t["TEXT"], 245), 1))
+            p.drawText(QRectF(pill.left() + 38.0, pill.top(), pw - 44.0, ph), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, label)
+
+    def _paint_plasma_core(
+        self, p: QPainter, cx: float, cy: float, fw: float,
+        pri: str, sec: str, hi: str, core: str,
     ) -> None:
         if self._face_px:
-            fsz = int(fw * 0.40 * self._scale)
-            scaled = self._face_px.scaled(
-                fsz,
-                fsz,
-                Qt.AspectRatioMode.KeepAspectRatio,
-                Qt.TransformationMode.SmoothTransformation,
-            )
+            fsz = int(fw * 0.34 * (1.0 + self._breath * 0.02))
+            scaled = self._face_px.scaled(fsz, fsz, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
             p.drawPixmap(int(cx - fsz / 2.0), int(cy - fsz / 2.0), scaled)
             return
 
-        orb_r = fw * 0.185 * (self._scale + self._rms_smooth * 0.06)
+        pulse = 1.0 + (0.045 * self._breath) + (self._rms_smooth * 0.085)
+        r = fw * 0.16 * (0.95 if core == "muted" else pulse)
 
-        # Volumetric luminous core bloom
-        core_grad = QRadialGradient(QPointF(cx, cy), orb_r * 1.35)
-        white_a = 125 if hud_state != "MUTED" else 28
-        core_a = min(230, int((155 if hud_state != "MUTED" else 45) + self._rms_smooth * 60))
-        core_grad.setColorAt(0.0, qcol(t["WHITE"], white_a))
-        core_grad.setColorAt(0.28, qcol(core_col, core_a))
-        core_grad.setColorAt(0.65, qcol(sec_col, core_a // 2))
-        core_grad.setColorAt(1.0, qcol(t["BG"], 0))
+        c_yel, c_red, c_blu, _hi = self._tri_colors(self._theme, core)
+        # Plasma aura (blue outer -> red mid -> yellow inner)
+        aura = QRadialGradient(QPointF(cx, cy), r * 1.95)
+        aa = 28 if core == "muted" else int(95 + self._breath * 35 + self._rms_smooth * 60)
+        aura.setColorAt(0.0, qcol(c_yel, aa))
+        aura.setColorAt(0.42, qcol(c_red, aa // 2))
+        aura.setColorAt(0.76, qcol(c_blu, aa // 3))
+        aura.setColorAt(1.0, qcol(c_blu, 0))
         p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(QBrush(core_grad))
-        p.drawEllipse(QRectF(cx - orb_r * 1.35, cy - orb_r * 1.35, orb_r * 2.7, orb_r * 2.7))
+        p.setBrush(QBrush(aura))
+        p.drawEllipse(QRectF(cx - r * 1.95, cy - r * 1.95, r * 3.9, r * 3.9))
 
-        # Inner reactor housing rings
-        p.setBrush(QBrush(qcol(t["PANEL"], 185)))
-        p.setPen(QPen(qcol(core_col, 225), 1.8))
-        p.drawEllipse(QRectF(cx - orb_r, cy - orb_r, orb_r * 2.0, orb_r * 2.0))
+        # Core orb (warm ivory -> luminous yellow -> crimson red -> deep blue edge)
+        orb = QRadialGradient(QPointF(cx - r * 0.2, cy - r * 0.2), r * 1.15)
+        orb.setColorAt(0.0, qcol(hi, 235 if core != "muted" else 75))
+        orb.setColorAt(0.32, qcol(c_yel, 195 if core != "muted" else 55))
+        orb.setColorAt(0.66, qcol(c_red, 165 if core != "muted" else 35))
+        orb.setColorAt(0.92, qcol(c_blu, 145 if core != "muted" else 28))
+        orb.setColorAt(1.0, QColor("#06070c"))
+        p.setBrush(QBrush(orb))
+        p.setPen(QPen(qcol(c_yel, 210 if core != "muted" else 80), 1.4))
+        p.drawEllipse(QRectF(cx - r, cy - r, r * 2.0, r * 2.0))
 
-        inner_r = orb_r * 0.82
+        # Rotating geometric lattice inside
+        hex_r = r * 0.72
+        pts = [QPointF(cx + hex_r * math.cos(self._yaw + i * math.pi / 3.0), cy + hex_r * math.sin(self._yaw + i * math.pi / 3.0)) for i in range(6)]
+        hp = QPainterPath(pts[0])
+        for pt in pts[1:]:
+            hp.lineTo(pt)
+        hp.closeSubpath()
         p.setBrush(Qt.BrushStyle.NoBrush)
-        p.setPen(QPen(qcol(sec_col, 165), 1.1))
-        p.drawEllipse(QRectF(cx - inner_r, cy - inner_r, inner_r * 2.0, inner_r * 2.0))
-
-        # Subtle luminous specular rim arc for sharper lens depth
-        spec_r = orb_r * 0.94
-        p.setPen(QPen(qcol(t["WHITE"], 95 if hud_state != "MUTED" else 28), 1.4))
-        p.drawArc(QRectF(cx - spec_r, cy - spec_r, spec_r * 2.0, spec_r * 2.0), 42 * 16, 78 * 16)
-
-        # Inner geometric synaptic hexagon lattice
-        hex_r = orb_r * 0.68
-        rot = math.radians(self._rings[0] * 0.5)
-        hex_pts: list[QPointF] = []
-        for i in range(6):
-            a = rot + i * (math.pi / 3.0)
-            hex_pts.append(QPointF(cx + hex_r * math.cos(a), cy + hex_r * math.sin(a)))
-
-        p.setPen(QPen(qcol(sec_col, 130), 1.0))
-        hex_path = QPainterPath()
-        hex_path.moveTo(hex_pts[0])
-        for pt in hex_pts[1:]:
-            hex_path.lineTo(pt)
-        hex_path.closeSubpath()
-        p.drawPath(hex_path)
-
-        p.setPen(QPen(qcol(core_col, 95), 0.9))
+        p.setPen(QPen(qcol(hi, 95 if core != "muted" else 35), 1.0))
+        p.drawPath(hp)
         for i in range(3):
-            p.drawLine(hex_pts[i], hex_pts[i + 3])
-        p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(QBrush(qcol(t["WHITE"], 220)))
-        for pt in hex_pts:
-            p.drawEllipse(pt, 2.0, 2.0)
+            p.drawLine(pts[i], pts[i + 3])
 
-        # Central assistant label with subtle obsidian backing for high legibility
-        pill_w = min(orb_r * 1.55, 112.0)
-        pill_h = 24.0
-        pill_rect = QRectF(cx - pill_w / 2.0, cy - pill_h / 2.0, pill_w, pill_h)
+        # Crisp VISION text
+        pill = QRectF(cx - 46, cy - 13, 92, 26)
         p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(QBrush(qcol(t["BG"], 165)))
-        p.drawRoundedRect(pill_rect, 6.0, 6.0)
-        p.setPen(QPen(qcol(t["WHITE"], 250 if hud_state != "MUTED" else 145), 1))
-        p.setFont(ui_font(10, bold=True))
-        p.drawText(
-            pill_rect,
-            Qt.AlignmentFlag.AlignCenter,
-            self._assistant_name.upper(),
-        )
+        p.setBrush(QBrush(QColor(8, 10, 16, 175)))
+        p.drawRoundedRect(pill, 6.0, 6.0)
+        p.setPen(QPen(qcol(hi, 250 if core != "muted" else 140), 1))
+        p.setFont(_pixel_font(FONT_UI_FAMILY, 14, bold=True))
+        p.drawText(pill, Qt.AlignmentFlag.AlignCenter, self._assistant_name.upper())
 
 
 class _WaveformCanvas(QWidget):
-    """Smooth, mirrored, 3-layer waveform with glow, gradient fade, and attack/release smoothing."""
+    """64px mirrored multi-layer waveform with dual-tone gradients and centre glow."""
 
-    _SAMPLES = 72
+    _SAMPLES = 88
 
     def __init__(self, theme: dict[str, str], parent: QWidget | None = None):
         super().__init__(parent)
@@ -1249,9 +847,8 @@ class _WaveformCanvas(QWidget):
         self._rms_raw = 0.0
         self._rms_smooth = 0.0
         self._amp = [0.06] * self._SAMPLES
-        self.setMinimumHeight(32)
-        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
-
+        self.setFixedHeight(64)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self._tmr = QTimer(self)
         self._tmr.timeout.connect(self._step)
         self._tmr.start(get_motion_interval_ms(self._hud_state))
@@ -1298,152 +895,121 @@ class _WaveformCanvas(QWidget):
         win = self.window()
         if not self.isVisible() or (win is not None and win.isMinimized()):
             return
-
         core = normalize_core_state(self._hud_state)
         attack = float(DESIGN_TOKENS["motion"]["attack"])
         release = float(DESIGN_TOKENS["motion"]["release"])
-        coeff_r = attack if self._rms_raw > self._rms_smooth else release
-        self._rms_smooth += (self._rms_raw - self._rms_smooth) * coeff_r
+        self._rms_smooth += (self._rms_raw - self._rms_smooth) * (attack if self._rms_raw > self._rms_smooth else release)
         self._rms_raw *= 0.86
-
-        spd = {
-            "idle": 0.06,
-            "listening": 0.14,
-            "thinking": 0.22,
-            "speaking": 0.20,
-            "muted": 0.0,
-            "error": 0.16,
-        }.get(core, 0.08)
-        self._phase += spd * (0.4 if self._reduced_motion else 1.0)
+        spd = {"idle": 0.06, "listening": 0.14, "thinking": 0.24, "speaking": 0.22, "muted": 0.0, "error": 0.16}.get(core, 0.08)
+        self._phase += spd * (0.35 if self._reduced_motion else 1.0)
 
         n = len(self._amp)
         rms = self._rms_smooth
         for i in range(n):
             u = i / max(1, n - 1)
-            win_env = math.sin(u * math.pi) ** 1.15
+            env = math.sin(u * math.pi) ** 1.05
             if core == "muted":
-                target = 0.02
+                target = 0.015
             elif core == "speaking":
-                carrier = 0.55 + 0.45 * math.sin(u * 18.0 + self._phase * 2.1)
-                detail = 0.6 + 0.4 * math.sin(u * 34.0 - self._phase * 3.0)
-                target = max(0.08, min(1.0, (0.38 + rms * 0.68) * carrier * detail * win_env))
+                mod = 0.55 + 0.45 * math.sin(u * 18.0 + self._phase * 2.2) * math.cos(u * 7.0 - self._phase)
+                target = min(1.0, (0.55 + rms * 0.52) * mod * env)
             elif core == "listening":
-                wave = 0.55 + 0.45 * math.sin(u * 14.0 + self._phase * 1.6)
-                target = max(0.06, min(0.95, (0.14 + rms * 0.85) * wave * win_env))
+                target = min(0.96, (0.24 + rms * 0.78) * (0.55 + 0.45 * math.sin(u * 14.0 + self._phase * 1.6)) * env)
             elif core == "thinking":
-                pulse = math.exp(-((u - ((self._phase * 0.12) % 1.0)) * 6.5) ** 2)
-                target = 0.05 + 0.65 * pulse * win_env
+                pulse = math.exp(-((u - ((self._phase * 0.14) % 1.0)) * 5.8) ** 2)
+                target = (0.05 + 0.68 * pulse) * env
             elif core == "error":
-                target = (0.12 + 0.28 * abs(math.sin(u * 20.0 + self._phase * 2.4))) * win_env
-            else:  # idle
-                target = (0.08 + 0.06 * math.sin(u * 8.0 + self._phase)) * win_env
-
+                target = (0.12 + 0.30 * abs(math.sin(u * 20.0 + self._phase * 2.4))) * env
+            else:
+                target = (0.08 + 0.06 * math.sin(u * 8.0 + self._phase)) * env
             cur = self._amp[i]
-            c = attack if target > cur else release
-            self._amp[i] = cur + (target - cur) * c
+            self._amp[i] = cur + (target - cur) * (attack if target > cur else release)
         self.update()
 
-    def _build_mirrored_path(self, w: float, mid_y: float, max_h: float, scale: float) -> QPainterPath:
+    def _build_path(self, w: float, mid_y: float, max_h: float, scale: float) -> QPainterPath:
         n = len(self._amp)
         xs = [(i / max(1, n - 1)) * w for i in range(n)]
-        top_pts = [QPointF(xs[i], mid_y - self._amp[i] * max_h * scale) for i in range(n)]
-        bot_pts = [QPointF(xs[i], mid_y + self._amp[i] * max_h * scale) for i in range(n)]
-
-        path = QPainterPath(top_pts[0])
+        top = [QPointF(xs[i], mid_y - self._amp[i] * max_h * scale) for i in range(n)]
+        bot = [QPointF(xs[i], mid_y + self._amp[i] * max_h * scale) for i in range(n)]
+        path = QPainterPath(top[0])
         for i in range(1, n):
-            prev = top_pts[i - 1]
-            cur = top_pts[i]
-            mx = (prev.x() + cur.x()) * 0.5
-            path.quadTo(prev, QPointF(mx, (prev.y() + cur.y()) * 0.5))
-        path.lineTo(top_pts[-1])
+            prev, cur = top[i - 1], top[i]
+            path.quadTo(prev, QPointF((prev.x() + cur.x()) * 0.5, (prev.y() + cur.y()) * 0.5))
+        path.lineTo(top[-1])
         for i in range(n - 1, 0, -1):
-            cur = bot_pts[i]
-            prev = bot_pts[i - 1]
-            mx = (cur.x() + prev.x()) * 0.5
-            path.quadTo(cur, QPointF(mx, (cur.y() + prev.y()) * 0.5))
-        path.lineTo(bot_pts[0])
+            cur, prev = bot[i], bot[i - 1]
+            path.quadTo(cur, QPointF((cur.x() + prev.x()) * 0.5, (cur.y() + prev.y()) * 0.5))
+        path.lineTo(bot[0])
         path.closeSubpath()
         return path
 
     def paintEvent(self, _) -> None:
-        from PyQt6.QtGui import QLinearGradient
-
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
-
         w, h = float(self.width()), float(self.height())
-        mid_y = h / 2.0
-        max_h = max(6.0, mid_y - 3.0)
+        mid_y, max_h = h / 2.0, h / 2.0 - 3.0
         t = self._theme
         core = normalize_core_state(self._hud_state)
         sem = get_semantic_colors(t)
-        badge = get_state_badge(self._hud_state, theme=t)
 
         if core == "muted":
-            # Flat dim red baseline when muted
             p.setPen(QPen(qcol(sem["muted"], 145), 1.4))
             p.drawLine(QPointF(0.0, mid_y), QPointF(w, mid_y))
             return
 
-        col_main = badge["core_accent"]
-        col_sec = badge["secondary"]
+        name = t.get("NAME", "neuron")
+        if core == "error":
+            c_out, c_mid, c_in, hi = "#f97316", sem["error"], "#fecaca", "#fecaca"
+        elif name == "holo-amber":
+            c_out, c_mid, c_in, hi = "#1d4ed8", "#3b82f6", "#facc15", "#fef9c3"
+        elif name == "arc-cyan":
+            c_out, c_mid, c_in, hi = "#38bdf8", "#ff6b00", "#00d4ff", "#d8f8ff"
+        else:
+            c_out, c_mid, c_in, hi = "#22d3ee", "#f59e0b", "#f1f5f9", "#f1f5f9"
 
-        # 3 mirrored layers (outer glow -> mid body -> crisp bright core)
-        layers = (
-            (1.00, col_sec, 48, 0.9),
-            (0.76, col_main, 92, 1.2),
-            (0.46, t["WHITE"], 145, 1.5),
-        )
-        for scale, col_hex, alpha, pen_w in layers:
-            path = self._build_mirrored_path(w, mid_y, max_h, scale)
+        for scale, col, alpha, pw in ((1.0, c_out, 66, 1.1), (0.74, c_mid, 108, 1.3), (0.44, c_in, 165, 1.45)):
+            path = self._build_path(w, mid_y, max_h, scale)
             grad = QLinearGradient(0.0, mid_y - max_h * scale, 0.0, mid_y + max_h * scale)
-            grad.setColorAt(0.0, qcol(col_hex, 18))
-            grad.setColorAt(0.5, qcol(col_hex, alpha))
-            grad.setColorAt(1.0, qcol(col_hex, 18))
+            grad.setColorAt(0.0, qcol(col, 14))
+            grad.setColorAt(0.5, qcol(col, alpha))
+            grad.setColorAt(1.0, qcol(col, 14))
             p.setBrush(QBrush(grad))
-            p.setPen(QPen(qcol(col_hex, min(230, alpha + 55)), pen_w))
+            p.setPen(QPen(qcol(col, min(235, alpha + 50)), pw))
             p.drawPath(path)
 
-        # Crisp center axis hairline
-        p.setPen(QPen(qcol(col_main, 90), 0.8))
+        cg = QLinearGradient(0.0, mid_y, w, mid_y)
+        cg.setColorAt(0.0, qcol(c_out, 0))
+        cg.setColorAt(0.5, qcol(hi, 200))
+        cg.setColorAt(1.0, qcol(c_out, 0))
+        p.setPen(QPen(QBrush(cg), 1.3))
         p.drawLine(QPointF(0.0, mid_y), QPointF(w, mid_y))
 
 
 class WaveformBarWidget(QFrame):
-    """
-    Audio waveform bar directly underneath the Neuron Reactor, paired with
-    the active state badge and telemetry subtitle.
-    """
+    """Waveform card pairing ONE crisp status chip with the 64px mirrored waveform."""
 
     def __init__(self, theme: dict[str, str] | None = None, parent: QWidget | None = None):
         super().__init__(parent)
         self._theme = dict(theme or NEURON_THEME)
         self._hud_state = "STANDBY"
         self.setObjectName("NeuronWaveformBar")
-        self.setFixedHeight(60)
+        self.setFixedHeight(104)
 
-        lay = QHBoxLayout(self)
-        lay.setContentsMargins(12, 8, 12, 8)
-        lay.setSpacing(12)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(16, 8, 16, 8)
+        lay.setSpacing(6)
 
-        left = QVBoxLayout()
-        left.setContentsMargins(0, 0, 0, 0)
-        left.setSpacing(2)
-
-        self._badge_lbl = QLabel("[ STANDBY ]")
-        self._badge_lbl.setFont(mono_font(8, bold=True))
+        row = QHBoxLayout()
+        row.addStretch(1)
+        self._badge_lbl = QLabel("STANDBY")
+        self._badge_lbl.setFont(_pixel_font(FONT_UI_FAMILY, 12, bold=True))
         self._badge_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        left.addWidget(self._badge_lbl)
-
-        self._sub_lbl = QLabel("NEURON CORE · READY")
-        self._sub_lbl.setFont(mono_font(7))
-        self._sub_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        left.addWidget(self._sub_lbl)
-
-        lay.addLayout(left)
+        row.addWidget(self._badge_lbl)
+        row.addStretch(1)
+        lay.addLayout(row)
 
         self._canvas = _WaveformCanvas(self._theme)
-        lay.addWidget(self._canvas, stretch=1)
+        lay.addWidget(self._canvas)
 
         self.apply_theme(self._theme)
         self.set_state("STANDBY")
@@ -1451,7 +1017,10 @@ class WaveformBarWidget(QFrame):
     def apply_theme(self, theme: dict[str, str]) -> None:
         self._theme = dict(theme)
         self.setStyleSheet(
-            build_panel_stylesheet(theme, object_name="NeuronWaveformBar", radius=8)
+            f"QFrame#NeuronWaveformBar {{"
+            f"  background: qlineargradient(x1:0,y1:0,x2:0,y2:1, stop:0 {theme['PANEL2_SURFACE']}, stop:1 {theme['PANEL_SURFACE']});"
+            f"  border: 1px solid {theme['BORDER']}; border-radius: 12px;"
+            f"}}"
         )
         self._canvas.set_theme(theme)
         self._refresh_badge()
@@ -1472,9 +1041,5 @@ class WaveformBarWidget(QFrame):
 
     def _refresh_badge(self) -> None:
         badge = get_state_badge(self._hud_state, theme=self._theme)
-        self._badge_lbl.setText(badge["bracketed"])
-        self._badge_lbl.setStyleSheet(build_badge_stylesheet(badge, radius=4))
-        self._sub_lbl.setText(badge["subtitle"])
-        self._sub_lbl.setStyleSheet(
-            f"color: {self._theme['TEXT_DIM']}; background: transparent; border: none;"
-        )
+        self._badge_lbl.setText(badge["label"])
+        self._badge_lbl.setStyleSheet(build_chip_stylesheet(badge, radius=10))

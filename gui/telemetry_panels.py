@@ -413,19 +413,25 @@ class NeuronPanelCard(QFrame):
 
     def apply_theme(self, theme: dict[str, str]) -> None:
         self._theme = dict(theme)
-        self.setStyleSheet(build_panel_stylesheet(theme, object_name=self._card_obj, radius=8))
+        self.setStyleSheet(
+            f"QFrame#{self._card_obj}, QWidget#{self._card_obj} {{"
+            f"  background: qlineargradient(x1:0,y1:0,x2:0,y2:1, stop:0 {theme['PANEL2_SURFACE']}, stop:1 {theme['PANEL_SURFACE']});"
+            f"  border: 1px solid {theme['BORDER']};"
+            f"  border-radius: 12px;"
+            f"}}"
+        )
         self._dot_lbl.setStyleSheet(f"color: {theme['PRI']}; background: transparent; border: none;")
         self._title_lbl.setStyleSheet(
             f"color: {theme['TEXT_MED']}; background: transparent; border: none; letter-spacing: 1px;"
         )
         self._meta_lbl.setStyleSheet(
-            f"color: {theme['PRI_DIM']}; background: transparent; border: none;"
+            f"color: {theme['PRI']}; background: transparent; border: none;"
         )
         self._sep.setStyleSheet(f"background: {theme['BORDER']}; border: none;")
 
 
 class CircularGaugeWidget(QWidget):
-    """QPainter circular telemetry gauge for CPU, Memory, GPU, and Disk."""
+    """QPainter larger glass circular telemetry gauge with smooth gradient strokes."""
 
     def __init__(
         self,
@@ -441,8 +447,8 @@ class CircularGaugeWidget(QWidget):
         self._value = 0.0
         self._text = "0%"
         self._available = True
-        self.setMinimumSize(76, 76)
-        self.setFixedHeight(78)
+        self.setMinimumSize(88, 90)
+        self.setFixedHeight(92)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
 
     def apply_theme(self, theme: dict[str, str]) -> None:
@@ -469,22 +475,24 @@ class CircularGaugeWidget(QWidget):
             accent_override=accent_override,
         )
 
-        # Subtle inner surface card
-        p.setBrush(QBrush(qcol(pal["card"], 190)))
-        p.setPen(QPen(qcol(pal["border"], 200), 1))
-        p.drawRoundedRect(QRectF(1, 1, w - 2, h - 2), 6, 6)
+        # Glass inner card (10px radius)
+        card_g = QLinearGradient(0, 0, 0, h)
+        card_g.setColorAt(0.0, qcol(t["PANEL2"], 215))
+        card_g.setColorAt(1.0, qcol(t["PANEL"], 228))
+        p.setBrush(QBrush(card_g))
+        p.setPen(QPen(qcol(pal["border"], 190), 1))
+        p.drawRoundedRect(QRectF(1, 1, w - 2, h - 2), 10, 10)
 
-        dia = min(w - 18, h - 18)
+        dia = min(w - 20, h - 20)
         cx = w / 2.0
-        cy = (h / 2.0) - 2.0
+        cy = (h / 2.0) - 3.0
         r = dia / 2.0
         arc_rect = QRectF(cx - r, cy - r, dia, dia)
 
-        # 270-degree open-bottom gauge arc (225 deg -> -45 deg clockwise)
         start_deg = 225 * 16
         full_span = -270 * 16
 
-        track_pen = QPen(qcol(pal["track"]), 5.0)
+        track_pen = QPen(qcol(pal["track"]), 6.0)
         track_pen.setCapStyle(Qt.PenCapStyle.RoundCap)
         p.setPen(track_pen)
         p.setBrush(Qt.BrushStyle.NoBrush)
@@ -492,30 +500,31 @@ class CircularGaugeWidget(QWidget):
 
         if self._available and self._value > 0.5:
             span = int(full_span * (self._value / 100.0))
-            glow_pen = QPen(qcol(pal["arc"], 55), 8.5)
+            glow_pen = QPen(qcol(pal["arc"], 48), 10.0)
             glow_pen.setCapStyle(Qt.PenCapStyle.RoundCap)
             p.setPen(glow_pen)
             p.drawArc(arc_rect, start_deg, span)
 
-            val_pen = QPen(qcol(pal["arc"]), 4.5)
+            arc_grad = QLinearGradient(cx - r, cy + r, cx + r, cy - r)
+            arc_grad.setColorAt(0.0, qcol(t.get("SYNAPSE", "#2563eb")))
+            arc_grad.setColorAt(1.0, qcol(pal["arc"]))
+            val_pen = QPen(QBrush(arc_grad), 5.6)
             val_pen.setCapStyle(Qt.PenCapStyle.RoundCap)
             p.setPen(val_pen)
             p.drawArc(arc_rect, start_deg, span)
 
-        # Center percentage / N/A readout
-        p.setFont(mono_font(9, bold=True))
+        p.setFont(mono_font(10, bold=True))
         p.setPen(QPen(qcol(pal["value"] if self._available else pal["label"]), 1))
         p.drawText(
-            QRectF(cx - r, cy - 10, dia, 20),
+            QRectF(cx - r, cy - 11, dia, 22),
             Qt.AlignmentFlag.AlignCenter,
             self._text,
         )
 
-        # Metric label tucked into bottom arc opening
-        p.setFont(ui_font(7, bold=True))
-        p.setPen(QPen(qcol(pal["label"]), 1))
+        p.setFont(ui_font(8, bold=True))
+        p.setPen(QPen(qcol(t["TEXT_MED"] if self._available else pal["label"]), 1))
         p.drawText(
-            QRectF(0, h - 18, w, 14),
+            QRectF(0, h - 20, w, 16),
             Qt.AlignmentFlag.AlignCenter,
             self._label,
         )
@@ -762,9 +771,11 @@ class _SparklineCanvas(QWidget):
             max(self._tx_samples) if self._tx_samples else 0.0,
         )
         peak = max(raw_peak, 16.0)
-        # Upload (amber) behind download (cyan)
-        self._draw_series(p, self._tx_samples, peak, "#f59e0b", 4.0, 6.0, w, h, 52)
-        self._draw_series(p, self._rx_samples, peak, "#22d3ee", 4.0, 6.0, w, h, 78)
+        # Upload (yellow) behind download (blue) in holo-amber, else cyan/amber
+        rx_col = "#3b82f6" if t.get("NAME") == "holo-amber" else "#22d3ee"
+        tx_col = "#facc15" if t.get("NAME") == "holo-amber" else "#f59e0b"
+        self._draw_series(p, self._tx_samples, peak, tx_col, 4.0, 6.0, w, h, 64)
+        self._draw_series(p, self._rx_samples, peak, rx_col, 4.0, 6.0, w, h, 86)
 
         pk_lbl = f"PK {raw_peak / 1024.0:.1f}M" if raw_peak >= 1024.0 else f"PK {raw_peak:.0f}K"
         p.setFont(mono_font(7))
@@ -818,8 +829,10 @@ class NetworkSparklineWidget(NeuronPanelCard):
         super().apply_theme(theme)
         if hasattr(self, "_canvas"):
             self._canvas.apply_theme(theme)
-            self._rx_lbl.setStyleSheet("color: #22d3ee; background: transparent; border: none;")
-            self._tx_lbl.setStyleSheet("color: #f59e0b; background: transparent; border: none;")
+            rx_col = "#3b82f6" if theme.get("NAME") == "holo-amber" else "#22d3ee"
+            tx_col = "#facc15" if theme.get("NAME") == "holo-amber" else "#f59e0b"
+            self._rx_lbl.setStyleSheet(f"color: {rx_col}; background: transparent; border: none;")
+            self._tx_lbl.setStyleSheet(f"color: {tx_col}; background: transparent; border: none;")
 
 
 class TasksPanelWidget(NeuronPanelCard):
@@ -895,9 +908,9 @@ class TasksPanelWidget(NeuronPanelCard):
                 is_ok = status.lower() == "complete"
                 if is_ok:
                     complete_count += 1
-                badge = "OK" if is_ok else "NOT"
-                clipped = task if len(task) <= 15 else task[:13] + "…"
-                lbl.setText(f"{ts[:5]} {clipped} [{badge}]")
+                badge = "●"
+                clipped = task if len(task) <= 18 else task[:16] + "…"
+                lbl.setText(f"{badge}  {clipped}  ·  {ts[:5]}")
                 lbl.setToolTip(f"{ts} · {task} — {status}\n{item.get('detail', '')}".strip())
                 lbl.setStyleSheet(
                     f"color: {self._theme['GREEN'] if is_ok else self._theme['RED']}; "
