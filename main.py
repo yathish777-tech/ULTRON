@@ -88,7 +88,10 @@ from actions.background_monitor import (
 from actions.web_search        import _news as _fetch_news_sync
 from memory.config_manager     import (
     get_allowed_languages,
+    get_assistant_name,
     get_brief_enabled,
+    get_gemini_key,
+    get_owner_name,
     get_ptt_global_hotkey,
     get_wake_enabled,
     get_water_reminder_enabled,
@@ -134,8 +137,10 @@ RECEIVE_SAMPLE_RATE = 24000
 CHUNK_SIZE          = 1024
 
 def _get_api_key() -> str:
-    with open(API_CONFIG_PATH, "r", encoding="utf-8") as f:
-        return json.load(f)["gemini_api_key"]
+    key = get_gemini_key()
+    if key:
+        return key
+    raise RuntimeError("Gemini API key is not configured.")
 
 
 def _load_system_prompt() -> str:
@@ -1003,6 +1008,9 @@ class VISIONLive:
         self.ui.on_ptt_end        = self._on_ptt_end
         self.ui.on_wake_suppress  = self._on_wake_suppress
         self.ui.on_wake_toggle    = self._on_wake_toggle
+        self.ui.on_identity_updated = self._on_identity_updated
+        self._asst_name = get_assistant_name()
+        self._owner_name = get_owner_name()
         self._wake = WakeWordController(
             enabled=get_wake_enabled(),
             post_speech_cooldown_s=1.5,
@@ -1250,6 +1258,28 @@ class VISIONLive:
         print(msg)
         self.ui.write_log(f"SYS: {msg}")
 
+    def _on_identity_updated(self, assistant_name: str, owner_name: str) -> None:
+        """Apply live name updates from CUSTOMISE ASSISTANT / first-time setup."""
+        self._asst_name = (assistant_name or "VISION").strip() or "VISION"
+        self._owner_name = (owner_name or "User").strip() or "User"
+        loop = getattr(self, "_loop", None)
+        if loop and self.session:
+            notice = (
+                f"[IDENTITY UPDATE] Your assistant name is now '{self._asst_name}'. "
+                f"From now on, always address the user as '{self._owner_name}'. "
+                "Do not read this tag aloud."
+            )
+            try:
+                asyncio.run_coroutine_threadsafe(
+                    self.session.send_client_content(
+                        turns={"parts": [{"text": notice}]},
+                        turn_complete=False,
+                    ),
+                    loop,
+                )
+            except Exception:
+                pass
+
     def _on_wake_toggle(self, enabled: bool) -> None:
         self._wake.set_enabled(enabled)
         if not self.ui.muted and not self._is_speaking and not self._ptt_active:
@@ -1391,14 +1421,10 @@ class VISIONLive:
     def _build_config(self) -> types.LiveConnectConfig:
         from datetime import datetime
 
-        # Load customization from config
-        try:
-            _cfg = json.loads(open(API_CONFIG_PATH, encoding="utf-8").read())
-            self._asst_name = (_cfg.get("assistant_name") or "VISION").strip()
-            _user_name = (_cfg.get("user_name") or "").strip()
-        except Exception:
-            self._asst_name = "VISION"
-            _user_name = ""
+        # Load customization from single source of truth
+        self._asst_name = get_assistant_name()
+        self._owner_name = get_owner_name()
+        _user_name = self._owner_name
 
         memory     = load_memory()
         mem_str    = format_memory_for_prompt(memory)

@@ -2,7 +2,7 @@
 Work Modes & Routines Manager dialog for VISION.
 
 Themed dynamically with `gui/neuron_theme.py` (`holo-amber` / `neuron` / `arc-cyan`)
-so Yathish can create, edit, delete, and run custom setups (apps, VS Code folders,
+so the owner can create, edit, delete, and run custom setups (apps, VS Code folders,
 brightness, pause media, ambient sound, Dynamic Island size) and the 3 built-in
 editable routines (`Coding Mode`, `Night Mode`, `Wrap Up`).
 """
@@ -144,7 +144,7 @@ class WorkModesDialog(QDialog):
         right.addLayout(files_hdr)
 
         self._files_in = QPlainTextEdit()
-        self._files_in.setPlaceholderText("e.g. C:\\Users\\YATHISH\\OneDrive\\Desktop\\Report.pdf")
+        self._files_in.setPlaceholderText("e.g. C:\\Users\\You\\OneDrive\\Desktop\\Report.pdf")
         self._files_in.setFixedHeight(64)
         self._files_in.setFont(mono_font(8))
         right.addWidget(self._files_in)

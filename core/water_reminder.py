@@ -63,7 +63,13 @@ class WaterReminderScheduler:
     def _emit_reminder(self) -> None:
         with self._lock:
             self._reminder_count += 1
-        msg = "Time to drink some water, Yathish!"
+        try:
+            from memory.config_manager import get_owner_name
+
+            owner = get_owner_name()
+        except Exception:
+            owner = "User"
+        msg = f"Time to drink some water, {owner}!"
         self._log("[WATER] Triggered water reminder")
         if self._on_remind:
             try:

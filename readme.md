@@ -1,208 +1,103 @@
-# ?? VISION (VISION) — Advanced AI Assistant & Autonomous Voice Agent
+# VISION — Neuron Systems Personal AI
 
-[![Python 3.11](https://img.shields.io/badge/python-3.11-blue.svg)](https://www.python.org/downloads/release/python-3110/)
-[![Tests](https://img.shields.io/badge/unit%20tests-50%20passed-brightgreen.svg)]()
-[![License: CC BY-NC 4.0](https://img.shields.io/badge/License-CC%20BY--NC%204.0-lightgrey.svg)](https://creativecommons.org/licenses/by-nc/4.0/)
-
-An autonomous, multi-modal personal AI assistant capable of real-time voice conversations, vision, system automation, autonomous phone calls over WhatsApp Desktop, drone control, and local offline intelligence.
+**VISION** is a Windows-first, voice-driven AI desktop command center built with **PyQt6** and **Google Gemini Live API**. It combines low-latency real-time voice interaction, bilingual English/Tamil support, a movable **iOS Liquid Glass Dynamic Island**, system automation, WhatsApp monitoring, developer co-pilot tools, and a customizable neural HUD — all designed to be cleanly shareable with zero hardcoded personal names or API keys.
 
 ---
 
-## ?? Key Highlights
+## Features
 
-- **??? Real-Time 2-Way WhatsApp Voice Bridge**: Automatically calls contacts on WhatsApp Desktop, captures remote voice via WASAPI loopback, detects speech via adaptive VAD, transcribes via CUDA-accelerated aster-whisper, generates contextual responses via Ollama (llama3.2), and speaks back into the call using EdgeTTS and Virtual Audio Cable with self-echo cancellation.
-- **?? Hybrid Intelligence**: Works seamlessly with Google Gemini Live API for cloud multimodal streaming, or completely offline with local LLMs (Ollama llama3.2, llama3.1, qwen, gemma).
-- **?? GPU-Accelerated Speech Processing**: Native CUDA support on NVIDIA GPUs (e.g. RTX 3050+) for ultra-fast Whisper speech-to-text with automatic graceful CPU fallback (int8).
-- **?? Drone Flight Control Plugin**: Autonomous physical and simulated drone control for KY-UFO drones with automatic calibration and countdown sequence.
-- **??? Desktop & OS Automation**: Full control over windows, system volume, browser navigation, YouTube, files, apps, and hardware telemetry.
-- **?? Zero-Code Plugin Engine**: Drop any .py file into plugins/ and VISION dynamically registers the skill on launch with crash isolation.
+### Voice, Language & HUD
+- **Real-Time Voice + Global Push-to-Talk (`Right Alt`):** Hold `Right Alt` (or `V` / the HUD `V · PTT` button) from any window — even when minimized — with automatic barge-in/interrupt and configurable hotkey in `config/api_keys.json` (`ptt_global_hotkey`).
+- **Wake Word (`"Hey VISION"` / `"Hi VISION"`):** Local wake gating with echo suppression and PTT pause hook.
+- **Strict Bilingual Support (English & Tamil):** Defaults to English and responds in Tamil whenever you speak or request Tamil — prevents language drift on noisy transcripts.
+- **Neuron Systems 3-Column HUD:** Switchable **Neuron**, **Holo Amber (Dark Blue + Yellow)**, and **Arc Cyan** themes, live system gauges (CPU/MEM/GPU/DISK), network area graph, communications log, reduced-motion mode, and system tray icon.
+- **Movable Dynamic Island (`Small` / `Medium` / `Large`):** Frameless, always-on-top Liquid Glass pill with edge snapping, quick Mute/PTT/Screenshot controls, live status toasts, ambient sound toggle, and a **Now-Playing** strip (Prev / Play-Pause / Next via WinRT SMTC) in `Large` mode.
 
----
+### Productivity & Automation
+- **Custom Work Modes & Routines:** GUI editor (`Work Modes`) + voice runner (`"turn on Coding Mode"`, `"Night Mode"`, `"Wrap Up"`, or your own custom setups) supporting focus-first apps, VS Code folders (full Windows paths supported), a separate **Files / PDFs** slot, brightness, media pause, ambient sound, and Dynamic Island size — executed non-blocking on a background thread.
+- **100% Voice-Only VS Code Folder Launcher:** Say `"Open the 3MAN folder from Desktop in VS Code"` (English or Tamil) without typing paths.
+- **Real-Time WhatsApp Monitor:** Polls every `1.0s` via Windows Toast Notification Listener (`winsdk`, with UIA unread fallback), sanitizes emoji/bold Unicode sender names for speech, suppresses unchanged unread toasts, and announces new messages aloud **even when the microphone is muted** (queuing only during active PTT).
+- **WhatsApp Open / Share / Call:** Open chats, share links/latest screenshots (proper clipboard ordering with `CF_DIB`), and initiate voice/video calls.
+- **YouTube Standalone PWA Reuse:** Plays songs silently in the installed YouTube app window without flashing Start Menu or pressing the `Win` key; detects existing Edge/Chrome PWA windows (including SMTC match) and reuses/replaces them so duplicate windows never pile up.
+- **Smart Clipboard History & Bilingual Transform:** Persistent 15-item ring buffer (`#1`, `#2`, pinning, Gemini-targeted paste) plus instant `to_tamil`, `to_english`, `rewrite_polite`, and `rewrite_short` transforms written right back to your clipboard.
+- **Persistent Reminders & 30-Min Water Reminder:** Restart-safe reminder scheduler (`memory/reminders.json`) and periodic hydration reminders addressed to your configured name.
+- **Ambient Focus Soundscapes:** Procedural zero-asset looping audio (`rain`, `brown_noise`, `lofi_hum`) with automatic volume ducking while VISION speaks.
 
-## ?? System Prerequisites
-
-| Component | Minimum Requirement | Recommended |
-|---|---|---|
-| **Operating System** | Windows 10/11 (64-bit) | Windows 11 (64-bit) |
-| **Python** | Python 3.11 | Python 3.11 |
-| **GPU (Optional)** | CPU supported | NVIDIA GPU (CUDA 11/12) for fast Whisper STT |
-| **Virtual Audio** | Required for WhatsApp Voice Bridge | [VB-Audio Virtual Cable](https://vb-audio.com/Cable/) |
-| **Local LLM** | Ollama | [Ollama](https://ollama.com/) with llama3.2 |
-
----
-
-## ??? Step-by-Step Setup Guide
-
-### 1. Clone the Repository
-
-`powershell
-git clone https://github.com/deestudio028-droid/VISION.git
-cd VISION
-`
-
-### 2. Set Up a Python Virtual Environment
-
-`powershell
-python -m venv venv
-.\venv\Scripts\activate
-`
-
-### 3. Install Dependencies
-
-Install all required packages including UI, audio, speech, and Windows automation libraries:
-
-`powershell
-pip install -r requirements.txt
-`
-
-> **Note for PyTorch with CUDA**: If you want GPU acceleration for Whisper on NVIDIA hardware, ensure PyTorch with CUDA is installed:
-> `powershell
-> pip install torch torchaudio --index-url https://download.pytorch.org/whl/cu118
-> `
-
-### 4. Configure Application Settings
-
-Copy the example configuration file and add your credentials:
-
-`powershell
-Copy-Item config\api_keys.json.example config\api_keys.json
-`
-
-Edit config/api_keys.json:
-`json
-{
-    "gemini_api_key": "YOUR_GEMINI_API_KEY",
-    "os_system": "windows",
-    "camera_index": 0,
-    "llm_provider": "ollama",
-    "llm_model": "llama3.2",
-    "llm_url": "http://localhost:11434",
-    "plugins_enabled": {
-        "whatsapp_monitor": true,
-        "whatsapp_voice_bridge": true
-    },
-    "assistant_name": "VISION",
-    "user_name": "Sir",
-    "ui_color": "#00d4ff"
-}
-`
-
-### 5. Install and Start Ollama (for Local Intelligence)
-
-1. Download and install Ollama from [https://ollama.com](https://ollama.com).
-2. Pull the configured model:
-   `powershell
-   ollama pull llama3.2
-   `
-3. Start the Ollama server:
-   `powershell
-   ollama serve
-   `
-
-### 6. Setup VB-Audio Virtual Cable (for WhatsApp Voice Bridge)
-
-To enable two-way AI voice calls through WhatsApp:
-1. Download and install **VB-Audio Virtual Cable** from [https://vb-audio.com/Cable/](https://vb-audio.com/Cable/).
-2. Open **WhatsApp Desktop** -> **Settings** -> **Audio & Video**:
-   - Set **Microphone** to: CABLE Output (VB-Audio Virtual Cable)
-   - Set **Speakers** to: Default System Speaker (Headphones / Speakers)
+### Developer & System Co-Pilot
+- **Screen Doctor:** Captures the active foreground window (or full screen), diagnoses visible errors/code/stack traces with Gemini, speaks a concise summary, and copies any suggested fix straight to your clipboard.
+- **Git Co-Pilot:** Read-only `status`, `diff_stat`, `recent_commits`, and `branch` voice summaries (defaults to active workspace or repo root) with `CREATE_NO_WINDOW`.
+- **App-Specific Volume Mixer:** Adjust or mute individual apps (`chrome`, `edge`, `youtube`, `whatsapp`, `spotify`, `vscode`, etc.) via `pycaw` without touching master system volume.
+- **Workspace Snapshots ("Brain Dump"):** Save open window titles/processes, latest 3 clipboard items, and a voice note; restore asynchronously later with a spoken recap of where you left off.
+- **Doc Reader (TL;DR & Ask):** Summarizes or answers questions about `.pdf`, `.txt`, and `.md` files (auto-picks your most recent download when no path is given).
+- **Task Watcher:** Background folder-stability (`Downloads`) and process-exit watcher that toasts and announces completion proactively — even while the mic is muted.
+- **System Controls & Autostart:** Volume/brightness (`0–100%`), 3-tier `Win + A` / SMTC media controls, Wi-Fi & Bluetooth status/toggles, timestamped screenshots, focus-first `open_app`, AI chat opener (Gemini / ChatGPT / Claude), Windows login autostart, and single-instance mutex guard.
 
 ---
 
-## ?? Running the Assistant
+## Prerequisites
 
-### Launching the Full VISION HUD Interface
-Starts the futuristic PyQt6 HUD with visual waveforms, telemetry, camera feed, and Gemini Live streaming:
-
-`powershell
-python main.py
-`
-
-### Launching the Autonomous WhatsApp Voice Bridge
-Initiates an autonomous 2-way AI phone conversation with a specific contact:
-
-`powershell
-python live_test_bridge.py "<contact_name>" --debug-audio
-`
-*Example:*
-`powershell
-python live_test_bridge.py "My World" --debug-audio
-`
-
-**Conversation Flow:**
-`	ext
-WhatsApp Call Initiated
-       ?
-Remote Person Answers
-       ?
-WASAPI Loopback Captures Audio
-       ?
-Adaptive VAD Detects Speech
-       ?
-Whisper Transcribes Speech (CUDA)
-       ?
-Ollama (llama3.2) Generates Concise Response
-       ?
-EdgeTTS Speaks Response into Virtual Audio Cable
-       ?
-Remote Person Hears VISION in Real Time
-       ?
-(Acoustic Cooldown & Self-Hearing Discard)
-       ?
-Next Turn Repeats Continuously
-`
+- **Windows 11** (Windows 10 supported for core features)
+- **Python 3.10+** (3.12 recommended)
+- A free **Google AI Studio Gemini API Key** from <https://aistudio.google.com/apikey>
+- Microphone & speakers/headphones (optional: Edge/Chrome YouTube PWA for standalone playback)
 
 ---
 
-## ?? Testing and Verification
+## Clone & Setup
 
-Run the automated test suite (50 unit tests covering call logic, audio loopback recovery, VAD adaptation, and LLM 404 resilience):
+1. **Clone the repository**
+   ```powershell
+   git clone <your-repo-url>
+   cd VISION
+   ```
 
-`powershell
-python -m unittest discover tests
-`
+2. **Create and activate a virtual environment**
+   ```powershell
+   python -m venv .venv
+   .\.venv\Scripts\Activate.ps1
+   ```
 
-To run a standalone audio backend and loopback diagnostic:
-`powershell
-python -c "from live_test_bridge import diagnostic_audio_test; diagnostic_audio_test()"
-`
+3. **Install dependencies**
+   ```powershell
+   pip install -r requirements.txt
+   ```
 
-To run an Ollama readiness and LLM streaming diagnostic:
-`powershell
-python -c "from core.llm_client import check_llm_readiness; check_llm_readiness()"
-`
+4. **Launch VISION**
+   ```powershell
+   python main.py
+   ```
 
----
+5. **First-Time Setup (Shown Once Only)**
+   On a fresh clone with no API key configured, VISION displays a clean **First-Time Setup** screen asking for:
+   - **Your Name** (`OWNER / USER NAME`, e.g., `Alex`) — VISION uses this everywhere (voice greetings, WhatsApp alerts, water reminders, and the HUD footer).
+   - **Google AI Studio Gemini API Key** — masked password input saved locally to `config/api_keys.json` (gitignored).
+   - **Operating System** — auto-detected.
 
-## ?? Repository Structure
-
-`	ext
-VISION/
-+-- main.py                          # Main entry point & Gemini Live loop
-+-- ui.py                            # Futuristic PyQt6 interface & HUD
-+-- setup.py                         # First-time configuration wizard
-+-- live_test_bridge.py              # WhatsApp 2-way live conversation bridge runner
-+-- requirements.txt                 # Project dependencies
-+-- core/
-¦   +-- llm_client.py                # Ollama & OpenAI API streaming client
-¦   +-- stt.py                       # Faster-Whisper (CUDA) & Vosk offline STT
-¦   +-- tts.py                       # EdgeTTS & local TTS player with device routing
-¦   +-- plugin_loader.py             # Dynamic plugin discovery & crash isolation
-+-- plugins/
-¦   +-- whatsapp_voice_bridge.py     # 2-way audio call state machine & VAD
-¦   +-- whatsapp_desktop_call.py     # WhatsApp Desktop UIA / keyboard automation
-¦   +-- whatsapp_monitor.py          # Notification monitoring
-¦   +-- ky_ufo_drone.py              # Drone flight control plugin
-+-- tests/
-¦   +-- test_whatsapp_voice_bridge.py # 50 unit tests for bridge and audio safety
-¦   +-- test_whatsapp_desktop_call.py # Tests for UI automation
-¦   +-- test_ky_ufo_drone.py         # Tests for drone telemetry & commands
-+-- config/
-    +-- api_keys.json.example        # Configuration template
-`
+   On every subsequent launch, VISION detects your saved key (or `GEMINI_API_KEY` environment variable) and boots straight into the HUD with **zero prompts**.
 
 ---
 
-## ?? License
+## Customizing Name, Theme & Hotkey Later
 
-Personal and non-commercial educational use. Licensed under **[Creative Commons BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/)**.
+Open **Settings → Customise Assistant** inside the HUD to update:
+- **Assistant Name** (default: `VISION`)
+- **Owner / User Name** — immediately persists to `config/api_keys.json`, updates the HUD footer, updates WhatsApp/water reminders, and sends a live identity update to the active Gemini session (no restart required).
+- **HUD Theme / Accent Color** — choose **NEURON**, **HOLO**, **CYAN**, or a custom hex color on the hue wheel.
+
+Optional environment variables (see `.env.example`):
+- `GEMINI_API_KEY` — overrides the API key stored in `config/api_keys.json`
+- `VISION_OWNER_NAME` — overrides `user_name` stored in `config/api_keys.json`
+
+Template config: `config/api_keys.json.example` (contains placeholder values only).
+
+---
+
+## Privacy & Git Safety
+
+Your personal data and secrets stay strictly local and are excluded from Git by `.gitignore`:
+- `config/api_keys.json` (API key, personal name, preferences)
+- `.env`
+- `memory/*.json` (task history, clipboard history, work modes, reminders, workspace snapshots)
+- `screenshots/` and `*.log`
+
+Always run `git status` before pushing to confirm no personal files are staged.

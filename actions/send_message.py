@@ -291,7 +291,7 @@ def _get_latest_screenshot_path() -> Path | None:
 
         shot_dir = resolve_screenshot_dir()
     except Exception:
-        shot_dir = Path(r"C:\Users\YATHISH\OneDrive\Pictures\Screenshots")
+        shot_dir = Path.home() / "OneDrive" / "Pictures" / "Screenshots"
 
     if not shot_dir.is_dir():
         return None

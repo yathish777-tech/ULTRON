@@ -235,9 +235,19 @@ def should_report_message(
     return True
 
 
+def _owner_name() -> str:
+    try:
+        from memory.config_manager import get_owner_name
+
+        return get_owner_name()
+    except Exception:
+        return "User"
+
+
 def _generate_dynamic_reply(sender: str, message: str) -> str:
+    owner = _owner_name()
     if not _GENAI_AVAILABLE:
-        return "Hello, I am VISION, Yathish's AI assistant. He is currently busy. I will inform him that you messaged."
+        return f"Hello, I am VISION, {owner}'s AI assistant. Currently busy, I will pass along your message."
 
     try:
         config_path = Path(__file__).resolve().parent.parent / "config" / "api_keys.json"
@@ -248,16 +258,16 @@ def _generate_dynamic_reply(sender: str, message: str) -> str:
 
         client = genai.Client(api_key=api_key)
         prompt = (
-            f"You are VISION, Yathish's personal AI assistant. Yathish is currently busy working. "
+            f"You are VISION, {owner}'s personal AI assistant. {owner} is currently busy working. "
             f"You received a WhatsApp message from '{sender}' which says: '{message}'. "
-            f"Write a short, natural, and polite reply on Yathish's behalf in English. "
+            f"Write a short, natural, and polite reply on {owner}'s behalf in English. "
             f"Keep it under 2 sentences. Reply directly as VISION."
         )
         response = client.models.generate_content(model="gemini-2.5-flash", contents=prompt)
         return (response.text or "").strip()
     except Exception as exc:
         print(f"[WhatsApp Monitor] AI generation failed: {exc}")
-        return "Hello, I am VISION. Yathish is currently busy, but I will convey your message to him."
+        return f"Hello, I am VISION. {owner} is currently busy, but I will convey your message."
 
 
 async def _check_toast_access() -> tuple[bool, str]:
@@ -373,7 +383,8 @@ def _deliver_report(player, sender: str, message: str, auto_reply: bool = False)
             pass
 
     speech_sender = _clean_for_speech(sender) or "someone"
-    spoken = f"New message from {speech_sender} on WhatsApp, Yathish."
+    owner = _owner_name()
+    spoken = f"New message from {speech_sender} on WhatsApp, {owner}."
     if _is_ptt_active(player):
         _queue_announcement(speech_sender, spoken)
         _diag_log(
