@@ -19,7 +19,7 @@ from typing import Any, Callable, Optional
 
 _OS = platform.system()
 
-DEFAULT_GLOBAL_PTT_HOTKEY = "f8"
+DEFAULT_GLOBAL_PTT_HOTKEY = "right alt"
 
 # Windows Virtual-Key codes for supported hotkey tokens
 _VK_MAP: dict[str, int] = {

@@ -19,6 +19,6 @@
         "ta"
     ],
     "ui_theme": "neuron",
-    "ptt_global_hotkey": "f8",
+    "ptt_global_hotkey": "right alt",
     "ui_color": "#00d4ff"
 }

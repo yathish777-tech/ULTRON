@@ -495,6 +495,16 @@ def share_whatsapp_photo(
     if not _PYAUTOGUI:
         return "PyAutoGUI is not installed — cannot attach the photo on WhatsApp."
 
+    # 1. Open/focus the target WhatsApp chat FIRST so searching by clipboard
+    #    does not overwrite the image placed on the clipboard below.
+    if target:
+        open_res = open_whatsapp_chat(target, player=player)
+        if not open_res.startswith("Opened WhatsApp chat"):
+            return f"Failed to open chat '{target}': {open_res}"
+    elif not _focus_or_open_whatsapp(player=player):
+        return "Could not focus or open WhatsApp Desktop."
+
+    # 2. THEN copy the image to the clipboard (never overwritten by chat search).
     copied, copy_detail = _copy_image_to_clipboard(chosen)
     if not copied:
         msg = f"Failed at clipboard step for '{chosen.name}': {copy_detail}"
@@ -506,13 +516,7 @@ def share_whatsapp_photo(
     if player:
         player.write_log(f"SYS: [WhatsApp] Clipboard ready: {copy_detail}")
 
-    if target:
-        open_res = open_whatsapp_chat(target, player=player)
-        if not open_res.startswith("Opened WhatsApp chat"):
-            return f"Clipboard ready ({copy_detail}), but failed to open chat '{target}': {open_res}"
-    elif not _focus_or_open_whatsapp(player=player):
-        return f"Clipboard ready ({copy_detail}), but could not focus or open WhatsApp Desktop."
-
+    # 3. Paste into the focused message box and wait for preview modal.
     try:
         # Ensure WhatsApp Desktop settles focus inside the message box before pasting
         time.sleep(0.6)
