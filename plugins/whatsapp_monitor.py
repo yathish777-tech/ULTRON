@@ -273,7 +273,7 @@ def _generate_dynamic_reply(sender: str, message: str) -> str:
             f"NEVER use first-person phrasing like \"I'm busy right now... - Your Vision Personal Assistant\". "
             f"Keep it to 1 sentence."
         )
-        response = client.models.generate_content(model="gemini-2.5-flash", contents=prompt)
+        response = client.models.generate_content(model="gemini-3.5-flash-lite", contents=prompt)
         text = (response.text or "").strip()
         if not text or "your vision personal assistant" in text.lower():
             return fallback

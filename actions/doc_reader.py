@@ -152,7 +152,7 @@ def _summarize_with_gemini(prompt: str, text: str, pdf_bytes: Optional[bytes], f
     else:
         contents = [f"{sys_rule}\n\n---\n{text[:_MAX_TEXT_CHARS]}"]
 
-    resp = client.models.generate_content(model="gemini-2.5-flash", contents=contents)
+    resp = client.models.generate_content(model="gemini-3.5-flash-lite", contents=contents)
     out = (getattr(resp, "text", "") or "").strip()
     if not out:
         raise RuntimeError("Empty response from Gemini.")

@@ -1,10 +1,15 @@
 import ctypes
+import json
+import os
+from pathlib import Path
 import platform
 import re
 import shutil
 import subprocess
 import time
 from typing import Any, Optional
+
+from memory.task_history import record_task
 
 try:
     import psutil
@@ -293,42 +298,189 @@ def focus_existing_app_window(app_name: str) -> bool:
     return False
 
 
-def _launch_windows(app_name: str) -> bool:
-    if shutil.which(app_name) or shutil.which(app_name.split(".")[0]):
-        try:
-            subprocess.Popen(
-                app_name,
-                shell=True,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-            )
-            time.sleep(1.5)
-            return True
-        except Exception as e:
-            print(f"[open_app] subprocess failed: {e}")
+_WIN_HIDE: dict[str, Any] = (
+    {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)}
+    if _SYSTEM == "Windows"
+    else {}
+)
+_LNK_CACHE: list[tuple[str, Path]] | None = None
+_START_APPS_CACHE: list[tuple[str, str]] | None = None
 
-    if ":" in app_name:
+
+def _toast(player: Any, text: str) -> None:
+    if player is not None and hasattr(player, "show_island_toast"):
         try:
-            subprocess.Popen(f"start {app_name}", shell=True)
-            time.sleep(1.0)
-            return True
+            player.show_island_toast(text[:56])
         except Exception:
             pass
 
+
+def _lookup_registry_app_path(app_name: str) -> Optional[str]:
+    """Check Windows Registry App Paths (HKCU / HKLM) silently."""
+    if _SYSTEM != "Windows":
+        return None
     try:
-        import pyautogui
+        import winreg
 
-        pyautogui.PAUSE = 0.1
-        pyautogui.press("win")
-        time.sleep(0.7)
-        pyautogui.write(app_name, interval=0.05)
-        time.sleep(0.9)
-        pyautogui.press("enter")
-        time.sleep(2.5)
-        return True
-    except Exception as e:
-        print(f"[open_app] Start Menu search failed: {e}")
+        base = app_name.strip()
+        names = [base] if base.lower().endswith(".exe") else [f"{base}.exe", base]
+        sub_prefix = r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths"
+        for hive in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
+            for nm in names:
+                try:
+                    with winreg.OpenKey(hive, f"{sub_prefix}\\{nm}") as key:
+                        val, _ = winreg.QueryValueEx(key, "")
+                        cleaned = str(val or "").strip().strip('"')
+                        if cleaned and Path(cleaned).is_file():
+                            return cleaned
+                except OSError:
+                    continue
+    except Exception:
+        pass
+    return None
 
+
+def _get_start_menu_lnks(refresh: bool = False) -> list[tuple[str, Path]]:
+    """Scan Start Menu .lnk shortcuts silently on disk (never opens Start Menu UI)."""
+    global _LNK_CACHE
+    if _LNK_CACHE is not None and not refresh:
+        return _LNK_CACHE
+    entries: list[tuple[str, Path]] = []
+    if _SYSTEM == "Windows":
+        for env_key in ("APPDATA", "PROGRAMDATA"):
+            base = os.environ.get(env_key, "")
+            if not base:
+                continue
+            root = Path(base) / "Microsoft" / "Windows" / "Start Menu" / "Programs"
+            if not root.is_dir():
+                continue
+            try:
+                for lnk in root.rglob("*.lnk"):
+                    if lnk.is_file():
+                        entries.append((lnk.stem.lower(), lnk))
+            except OSError:
+                continue
+    _LNK_CACHE = entries
+    return entries
+
+
+def _get_start_apps(refresh: bool = False) -> list[tuple[str, str]]:
+    """Cached hidden PowerShell Get-StartApps list (CREATE_NO_WINDOW)."""
+    global _START_APPS_CACHE
+    if _START_APPS_CACHE is not None and not refresh:
+        return _START_APPS_CACHE
+    entries: list[tuple[str, str]] = []
+    if _SYSTEM == "Windows":
+        try:
+            proc = subprocess.run(
+                [
+                    "powershell",
+                    "-NoProfile",
+                    "-Command",
+                    "Get-StartApps | Select-Object Name,AppID | ConvertTo-Json -Compress",
+                ],
+                capture_output=True,
+                text=True,
+                timeout=10,
+                **_WIN_HIDE,
+            )
+            raw = (proc.stdout or "").strip()
+            if raw:
+                data = json.loads(raw)
+                if isinstance(data, dict):
+                    data = [data]
+                if isinstance(data, list):
+                    for item in data:
+                        if isinstance(item, dict) and item.get("Name") and item.get("AppID"):
+                            entries.append((str(item["Name"]).strip(), str(item["AppID"]).strip()))
+        except Exception as exc:
+            print(f"[open_app] Get-StartApps skipped: {exc}")
+    _START_APPS_CACHE = entries
+    return entries
+
+
+def resolve_windows_app_silent(app_name: str) -> dict[str, Any]:
+    """
+    Silently resolve a Windows app target without pressing the Win key or
+    flashing the Start Menu UI.
+    """
+    raw = (app_name or "").strip().strip('"').strip("'")
+    if not raw:
+        return {"found": False, "kind": "none", "target": ""}
+    low = raw.lower()
+
+    p = Path(raw)
+    if p.is_file():
+        return {"found": True, "kind": "path", "target": str(p)}
+
+    if ":" in raw and not re.match(r"^[A-Za-z]:[\\/]", raw):
+        return {"found": True, "kind": "uri", "target": raw}
+
+    found_exe = shutil.which(raw) or shutil.which(raw.split(".")[0])
+    if found_exe:
+        return {"found": True, "kind": "which", "target": found_exe}
+
+    reg_exe = _lookup_registry_app_path(raw)
+    if reg_exe:
+        return {"found": True, "kind": "registry", "target": reg_exe}
+
+    lnks = _get_start_menu_lnks()
+    for stem, lnk_path in lnks:
+        if stem == low:
+            return {"found": True, "kind": "lnk", "target": str(lnk_path)}
+    for stem, lnk_path in lnks:
+        if low in stem:
+            return {"found": True, "kind": "lnk", "target": str(lnk_path)}
+
+    start_apps = _get_start_apps()
+    for name, app_id in start_apps:
+        if name.lower() == low:
+            return {"found": True, "kind": "start_app", "target": app_id}
+    for name, app_id in start_apps:
+        if low in name.lower():
+            return {"found": True, "kind": "start_app", "target": app_id}
+
+    return {"found": False, "kind": "none", "target": ""}
+
+
+def _launch_windows(app_name: str) -> bool:
+    """Launch a Windows app 100% silently (zero Start Menu / Win key flash)."""
+    resolved = resolve_windows_app_silent(app_name)
+    if not resolved.get("found"):
+        alt = _normalize(app_name)
+        if alt.lower() != app_name.lower():
+            resolved = resolve_windows_app_silent(alt)
+    if not resolved.get("found"):
+        print(f"[open_app] Silent resolver found no target for '{app_name}'")
+        return False
+
+    kind = str(resolved["kind"])
+    target = str(resolved["target"])
+    try:
+        if kind in ("path", "which", "registry"):
+            subprocess.Popen(
+                [target],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                **_WIN_HIDE,
+            )
+            time.sleep(0.8)
+            return True
+        if kind in ("uri", "lnk"):
+            os.startfile(target)
+            time.sleep(0.8)
+            return True
+        if kind == "start_app":
+            subprocess.Popen(
+                ["explorer.exe", f"shell:AppsFolder\\{target}"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                **_WIN_HIDE,
+            )
+            time.sleep(1.0)
+            return True
+    except Exception as exc:
+        print(f"[open_app] Silent launch failed ({kind}: {target}): {exc}")
     return False
 
 
@@ -455,37 +607,44 @@ def open_app(
 
     # Focus-first: bring existing running window to front unless new window requested.
     if not force_new and focus_existing_app_window(app_name):
-        print(f"[open_app] Focused existing: {app_name}")
+        msg = f"Focused existing {app_name} window."
+        print(f"[open_app] {msg}")
         if player:
             try:
-                player.write_log(f"[open_app] Focused existing: {app_name}")
+                player.write_log(f"SYS: [open_app] {msg}")
             except Exception:
                 pass
-        return f"Focused existing {app_name} window."
+        _toast(player, f"Focused {app_name}")
+        record_task("open_app", "Complete", detail=msg)
+        return msg
 
     launcher = _OS_LAUNCHERS.get(_SYSTEM)
     if launcher is None:
         return f"Unsupported operating system: {_SYSTEM}"
 
     normalized = _normalize(app_name)
-    print(f"[open_app] Launching: '{app_name}' -> '{normalized}' ({_SYSTEM})")
+    print(f"[open_app] Launching silently: '{app_name}' -> '{normalized}' ({_SYSTEM})")
 
     if player:
         try:
-            player.write_log(f"[open_app] {app_name}")
+            player.write_log(f"SYS: [open_app] Launching {app_name}...")
         except Exception:
             pass
 
     try:
-        if launcher(normalized):
-            return f"Opened {app_name}."
-        if normalized.lower() != app_name.lower():
-            if launcher(app_name):
-                return f"Opened {app_name}."
-        return (
-            f"Could not confirm that {app_name} launched. "
-            "It may still be loading, or it might not be installed."
+        if launcher(normalized) or (normalized.lower() != app_name.lower() and launcher(app_name)):
+            msg = f"Opened {app_name}."
+            _toast(player, msg)
+            record_task("open_app", "Complete", detail=msg)
+            return msg
+        msg = (
+            f"Could not open {app_name} — no matching executable, shortcut, or Start App was found."
         )
+        _toast(player, f"Could not open {app_name}")
+        record_task("open_app", "Not Complete", detail=f"not found: {app_name}")
+        return msg
     except Exception as e:
         print(f"[open_app] Error: {e}")
+        _toast(player, f"Failed: {app_name}")
+        record_task("open_app", "Not Complete", detail=str(e)[:100])
         return f"Failed to open {app_name}: {e}"

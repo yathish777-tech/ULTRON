@@ -212,7 +212,8 @@ TOOL_DECLARATIONS = [
         "description": (
             "Opens any application on the computer. "
             "Use this whenever the user asks to open, launch, or start any app, "
-            "website, or program. Always call this tool â€” never just say you opened it."
+            "website, or program. Always call this tool — never just say you opened it. "
+            "WAIT for the tool return value before saying 'Opened <app>'; briefly tell the user whether it focused an existing window, opened silently, or failed."
         ),
         "parameters": {
             "type": "OBJECT",
@@ -281,7 +282,8 @@ TOOL_DECLARATIONS = [
             "Clean/translate the message body into concise English unless explicitly asked to send in Tamil. "
             "For busy / contact-later messages, ALWAYS use third-person assistant format: "
             "\"I am {assistant_name}, {owner_name}'s personal AI Assistant, he is busy right now, he will contact you after 1hr.\" "
-            "(or 'later.' if no timeframe is given) — NEVER first-person \"I'm busy right now... - Your Vision Personal Assistant\"."
+            "(or 'later.' if no timeframe is given) — NEVER first-person \"I'm busy right now... - Your Vision Personal Assistant\". "
+            "WAIT for the tool return value before saying 'Message sent'; report the actual failure if it returned an error."
         ),
         "parameters": {
             "type": "OBJECT",

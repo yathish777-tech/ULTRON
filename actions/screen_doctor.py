@@ -116,7 +116,7 @@ def _analyze_with_gemini(image_bytes: bytes, prompt: str, title: str = "") -> st
         "If there is a direct code fix or terminal command to apply, include it in ONE short fenced code block."
     )
     resp = client.models.generate_content(
-        model="gemini-2.5-flash",
+        model="gemini-3.5-flash-lite",
         contents=[
             types.Part.from_bytes(data=image_bytes, mime_type="image/png"),
             full_prompt,

@@ -130,7 +130,7 @@ def _generate_with_gemini(prompt: str, text: str) -> str:
 
     client = genai.Client(api_key=api_key)
     resp = client.models.generate_content(
-        model="gemini-2.5-flash",
+        model="gemini-3.5-flash-lite",
         contents=f"{prompt}\n\n---\n{text}",
     )
     out = (getattr(resp, "text", "") or "").strip()

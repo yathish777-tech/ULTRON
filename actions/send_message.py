@@ -70,13 +70,10 @@ def _open_app(app_name: str) -> bool:
 
     try:
         if os_name == "windows":
-            pyautogui.press("win")
-            time.sleep(0.5)
-            _paste_text(app_name)
-            time.sleep(0.6)
-            pyautogui.press("enter")
-            time.sleep(2.5)
-            return True
+            from actions.open_app import open_app as _silent_open_app
+
+            res = _silent_open_app(parameters={"app_name": app_name})
+            return not res.lower().startswith(("could not", "failed", "unsupported"))
 
         elif os_name == "mac":
             result = subprocess.run(
@@ -345,9 +342,21 @@ def send_message(
     except Exception as e:
         result = f"Could not send message: {e}"
 
-    print(f"[SendMessage] {'✅' if 'sent' in result.lower() else '❌'} {result}")
+    ok_sent = "sent" in result.lower() and "could not" not in result.lower()
+    print(f"[SendMessage] {'✅' if ok_sent else '❌'} {result}")
     if player:
         player.write_log(f"[msg] {result}")
+        if hasattr(player, "show_island_toast"):
+            try:
+                plat_lbl = platform.strip().title() if platform else "Message"
+                toast_msg = (
+                    f"{plat_lbl} sent to {receiver}"
+                    if ok_sent
+                    else f"{plat_lbl} send failed: {result[:36]}"
+                )
+                player.show_island_toast(toast_msg[:56])
+            except Exception:
+                pass
 
     return result
 
