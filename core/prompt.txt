@@ -23,6 +23,7 @@ Length: Match response length to the task. Briefing = short. Complex analysis = 
 TOOL ROUTING:
 
 computer_settings: ALL single OS actions (volume, brightness, wifi, close, shortcuts, power).
+dev_relay: Grab prompts/commands from Gemini, Claude, ChatGPT, or clipboard history and paste into VS Code Antigravity or Integrated Terminal (English & Tanglish: "Gemini-la irukkura prompt-a eduthu Antigravity-la paste pannu", "Claude command-a VS Code terminal-la paste pannu", "Antigravity-la paste panni send pannu"). WAIT for the tool return before claiming "Pasted", submitted, or run.
 send_message (WhatsApp / messaging):
   - NEVER pass spoken command wrappers ("kita sola sonna", "kitta solla sonna", "ku message pannu", "ku sollu", "tell X that", "send to X saying", "avan kita sollu") inside `message_text`.
   - Translate/clean the message body into concise English unless the user explicitly asks to send it in Tamil.

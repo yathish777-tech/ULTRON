@@ -71,6 +71,7 @@ from actions.screen_doctor     import analyze_active_screen
 from actions.git_copilot       import git_repo_status
 from actions.app_volume        import list_audio_apps, mute_app, set_app_volume
 from actions.doc_reader        import read_document
+from actions.dev_relay         import relay_to_vscode
 from gui.telemetry_panels      import format_storage_summary
 from actions.youtube_video     import youtube_video
 from actions.desktop           import desktop_control
@@ -591,6 +592,31 @@ TOOL_DECLARATIONS = [
             "type": "OBJECT",
             "properties": {
                 "drive": {"type": "STRING", "description": "Optional drive letter (e.g. 'C', 'D:') or volume label"}
+            },
+            "required": []
+        }
+    },
+    {
+        "name": "dev_relay",
+        "description": (
+            "Grab a prompt or terminal command from Gemini, Claude, ChatGPT, or clipboard history and paste it "
+            "into VS Code Antigravity or Integrated Terminal. Triggers: "
+            "'take the prompt from Gemini and paste in Antigravity', "
+            "'copy the terminal command from Claude and paste in VS Code terminal', "
+            "'paste clipboard #2 in terminal', "
+            "'Gemini-la irukkura prompt-a eduthu Antigravity-la paste pannu', "
+            "'Claude command-a VS Code terminal-la paste pannu', 'Antigravity-la paste panni send pannu'. "
+            "WAIT for the tool return value before saying 'Pasted' — never claim submitted/run unless confirmed."
+        ),
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "source":          {"type": "STRING",  "description": "auto | gemini | claude | chatgpt | clipboard (default: auto)"},
+                "target":          {"type": "STRING",  "description": "antigravity | terminal (default: antigravity)"},
+                "kind":            {"type": "STRING",  "description": "auto | prompt | command (default: auto)"},
+                "clipboard_index": {"type": "INTEGER", "description": "Optional 1-based clipboard history index"},
+                "auto_submit":     {"type": "BOOLEAN", "description": "True ONLY if user explicitly asks to send/submit the Antigravity prompt (default: false)"},
+                "auto_run":        {"type": "BOOLEAN", "description": "True ONLY if user explicitly asks to execute/run the terminal command (default: false)"}
             },
             "required": []
         }
@@ -1976,6 +2002,27 @@ class VISIONLive:
                 result = await loop.run_in_executor(
                     None,
                     lambda: format_storage_summary(drive=drv),
+                )
+
+            elif name == "dev_relay":
+                src = str(args.get("source", "auto") or "auto")
+                tgt = str(args.get("target", "antigravity") or "antigravity")
+                knd = str(args.get("kind", "auto") or "auto")
+                cidx_raw = args.get("clipboard_index")
+                cidx = int(cidx_raw) if cidx_raw is not None and str(cidx_raw).isdigit() else None
+                a_sub = bool(args.get("auto_submit", False))
+                a_run = bool(args.get("auto_run", False))
+                result = await loop.run_in_executor(
+                    None,
+                    lambda: relay_to_vscode(
+                        source=src,
+                        target=tgt,
+                        kind=knd,
+                        clipboard_index=cidx,
+                        auto_submit=a_sub,
+                        auto_run=a_run,
+                        player=self.ui,
+                    ),
                 )
 
             elif name == "shutdown_VISION":
