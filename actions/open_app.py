@@ -143,17 +143,17 @@ def _wants_new_window(app_name: str, parameters: Optional[dict[str, Any]]) -> tu
     return (force_flag or has_phrase), (cleaned or app_name.strip())
 
 
-def focus_existing_app_window(app_name: str) -> bool:
+def find_existing_app_hwnd(app_name: str) -> Optional[int]:
     """
     Find a visible existing Windows window matching `app_name` (by alias title or
-    process name) and bring it to the foreground. Returns True if focused.
+    process name) and return its HWND, or None if not found.
     """
     if _SYSTEM != "Windows":
-        return False
+        return None
 
     title_needles, proc_needles = _resolve_focus_targets(app_name)
     if not title_needles and not proc_needles:
-        return False
+        return None
 
     try:
         from ctypes import wintypes
@@ -161,20 +161,14 @@ def focus_existing_app_window(app_name: str) -> bool:
         user32 = ctypes.WinDLL("user32", use_last_error=True)
         user32.IsWindowVisible.argtypes = [wintypes.HWND]
         user32.IsWindowVisible.restype = wintypes.BOOL
-        user32.IsIconic.argtypes = [wintypes.HWND]
-        user32.IsIconic.restype = wintypes.BOOL
         user32.GetWindowTextLengthW.argtypes = [wintypes.HWND]
         user32.GetWindowTextLengthW.restype = ctypes.c_int
         user32.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
         user32.GetWindowTextW.restype = ctypes.c_int
         user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
         user32.GetWindowThreadProcessId.restype = wintypes.DWORD
-        user32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
-        user32.ShowWindow.restype = wintypes.BOOL
-        user32.SetForegroundWindow.argtypes = [wintypes.HWND]
-        user32.SetForegroundWindow.restype = wintypes.BOOL
 
-        matched_hwnd = None
+        matched_hwnd: Optional[int] = None
         matched_info = ""
         candidates: list[str] = []
         pid_cache: dict[int, str] = {}
@@ -215,20 +209,85 @@ def focus_existing_app_window(app_name: str) -> bool:
             title_hit = any(n in title_lc for n in title_needles)
             proc_hit = bool(pname and pname in proc_needles)
             if title_hit or proc_hit:
-                matched_hwnd = hwnd
+                matched_hwnd = int(hwnd)
                 matched_info = f"title='{title[:50]}' proc='{pname or '?'}'"
                 return False
             return True
 
         user32.EnumWindows(enum_proc(_cb), 0)
         if matched_hwnd:
-            SW_RESTORE = 9
-            if user32.IsIconic(matched_hwnd):
-                user32.ShowWindow(matched_hwnd, SW_RESTORE)
-            user32.SetForegroundWindow(matched_hwnd)
-            print(f"[open_app] Matched '{app_name}' -> {matched_info}")
-            return True
+            print(f"[open_app] Matched '{app_name}' -> hwnd={matched_hwnd} {matched_info}")
+            return matched_hwnd
         print(f"[open_app] No window matched '{app_name}' (candidates={candidates[:10]})")
+    except Exception as exc:
+        print(f"[open_app] find_existing_app_hwnd failed: {exc}")
+    return None
+
+
+def focus_existing_app_window(app_name: str) -> bool:
+    """
+    Find a visible existing Windows window matching `app_name` and reliably force
+    it to the foreground using AttachThreadInput + BringWindowToTop + SetForegroundWindow.
+    Returns True if a matching window was found and brought forward.
+    """
+    if _SYSTEM != "Windows":
+        return False
+
+    hwnd = find_existing_app_hwnd(app_name)
+    if not hwnd:
+        return False
+
+    try:
+        from ctypes import wintypes
+
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+
+        user32.IsIconic.argtypes = [wintypes.HWND]
+        user32.IsIconic.restype = wintypes.BOOL
+        user32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
+        user32.ShowWindow.restype = wintypes.BOOL
+        user32.GetForegroundWindow.argtypes = []
+        user32.GetForegroundWindow.restype = wintypes.HWND
+        user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+        user32.GetWindowThreadProcessId.restype = wintypes.DWORD
+        user32.AttachThreadInput.argtypes = [wintypes.DWORD, wintypes.DWORD, wintypes.BOOL]
+        user32.AttachThreadInput.restype = wintypes.BOOL
+        user32.BringWindowToTop.argtypes = [wintypes.HWND]
+        user32.BringWindowToTop.restype = wintypes.BOOL
+        user32.SetForegroundWindow.argtypes = [wintypes.HWND]
+        user32.SetForegroundWindow.restype = wintypes.BOOL
+        kernel32.GetCurrentThreadId.argtypes = []
+        kernel32.GetCurrentThreadId.restype = wintypes.DWORD
+
+        SW_RESTORE = 9
+        if user32.IsIconic(hwnd):
+            user32.ShowWindow(hwnd, SW_RESTORE)
+
+        cur_tid = kernel32.GetCurrentThreadId()
+        fg_hwnd = user32.GetForegroundWindow()
+        fg_tid = user32.GetWindowThreadProcessId(fg_hwnd, None) if fg_hwnd else 0
+        tgt_tid = user32.GetWindowThreadProcessId(hwnd, None)
+
+        attached_fg = False
+        attached_tgt = False
+        try:
+            if fg_tid and fg_tid != cur_tid:
+                attached_fg = bool(user32.AttachThreadInput(cur_tid, fg_tid, True))
+            if tgt_tid and tgt_tid != cur_tid and tgt_tid != fg_tid:
+                attached_tgt = bool(user32.AttachThreadInput(cur_tid, tgt_tid, True))
+            user32.BringWindowToTop(hwnd)
+            user32.SetForegroundWindow(hwnd)
+        finally:
+            if attached_tgt:
+                user32.AttachThreadInput(cur_tid, tgt_tid, False)
+            if attached_fg:
+                user32.AttachThreadInput(cur_tid, fg_tid, False)
+
+        is_fg = bool(user32.GetForegroundWindow() == hwnd)
+        if not is_fg:
+            print(f"[open_app] Warning: SetForegroundWindow did not verify fg for hwnd={hwnd}")
+        return True
     except Exception as exc:
         print(f"[open_app] focus_existing_app_window failed: {exc}")
     return False

@@ -18,7 +18,7 @@ import time
 import webbrowser
 from typing import Any, Optional
 
-from actions.open_app import focus_existing_app_window, open_app
+from actions.open_app import find_existing_app_hwnd, focus_existing_app_window, open_app
 
 try:
     import pyautogui
@@ -137,10 +137,22 @@ def _paste_query(text: str) -> bool:
     return True
 
 
-def _try_uia_click_sidebar_item(chat_name: str) -> tuple[bool, str]:
+def _resolve_uia_root(auto, hwnd: Optional[int] = None):
+    """Return UIA control for explicit `hwnd` (never failing if backgrounded), else foreground."""
+    if hwnd:
+        try:
+            ctrl = auto.ControlFromHandle(hwnd)
+            if ctrl is not None:
+                return ctrl
+        except Exception:
+            pass
+    return auto.GetForegroundControl()
+
+
+def _try_uia_click_sidebar_item(chat_name: str, hwnd: Optional[int] = None) -> tuple[bool, str]:
     """
     Locate and click a Chat or Notebook matching `chat_name` in the left half
-    of the foreground Gemini window via optional Windows UI Automation.
+    of the Gemini window via optional Windows UI Automation.
     Tries exact case-insensitive match first, then substring match, invoking
     via `.Invoke()` or `.Click()`.
     """
@@ -154,9 +166,9 @@ def _try_uia_click_sidebar_item(chat_name: str) -> tuple[bool, str]:
         return False, "empty chat name"
 
     try:
-        win = auto.GetForegroundControl()
+        win = _resolve_uia_root(auto, hwnd)
         if win is None:
-            return False, "no foreground window"
+            return False, "no target window"
         wrect = getattr(win, "BoundingRectangle", None)
         win_mid_x = (wrect.left + wrect.right) / 2.0 if (wrect is not None and wrect.right > wrect.left) else None
 
@@ -199,7 +211,7 @@ def _try_uia_click_sidebar_item(chat_name: str) -> tuple[bool, str]:
         return False, f"UIA error: {exc}"
 
 
-def _try_uia_gemini_sidebar_search(chat_name: str) -> tuple[bool, str]:
+def _try_uia_gemini_sidebar_search(chat_name: str, hwnd: Optional[int] = None) -> tuple[bool, str]:
     """Click Gemini's sidebar Search magnifying glass icon via UIA and type `chat_name`."""
     try:
         import uiautomation as auto  # type: ignore
@@ -207,39 +219,44 @@ def _try_uia_gemini_sidebar_search(chat_name: str) -> tuple[bool, str]:
         return False, "uiautomation package not installed"
 
     try:
-        win = auto.GetForegroundControl()
+        win = _resolve_uia_root(auto, hwnd)
         if win is None:
-            return False, "no foreground window"
+            return False, "no target window"
         wrect = getattr(win, "BoundingRectangle", None)
         win_mid_x = (wrect.left + wrect.right) / 2.0 if (wrect is not None and wrect.right > wrect.left) else None
+        left_buttons: list[str] = []
 
         for ctrl, _depth in auto.WalkControl(win, includeTop=False, maxDepth=14):
-            if getattr(ctrl, "ControlTypeName", "") not in ("ButtonControl", "EditControl"):
+            ctype = getattr(ctrl, "ControlTypeName", "")
+            if ctype not in ("ButtonControl", "EditControl"):
                 continue
-            name_lc = (getattr(ctrl, "Name", "") or "").strip().lower()
-            if "search" not in name_lc:
-                continue
+            name = (getattr(ctrl, "Name", "") or "").strip()
+            name_lc = name.lower()
             rect = getattr(ctrl, "BoundingRectangle", None)
             if rect is None or rect.width() <= 0 or rect.height() <= 0:
                 continue
             if win_mid_x is not None and rect.left >= win_mid_x:
                 continue
+            if name and len(left_buttons) < 12:
+                left_buttons.append(name)
+            if "search" not in name_lc:
+                continue
             ctrl.Click(simulateMove=False)
             time.sleep(0.25)
             _paste_query(chat_name)
             return True, f"opened sidebar search '{name_lc}' and typed '{chat_name}'"
-        return False, "sidebar Search icon not found"
+        return False, f"sidebar Search icon not found (left buttons={left_buttons[:10]})"
     except Exception as exc:
         return False, f"UIA search error: {exc}"
 
 
-def _navigate_gemini_sidebar(chat_name: str, player=None) -> str:
+def _navigate_gemini_sidebar(chat_name: str, player=None, hwnd: Optional[int] = None) -> str:
     """
     Navigate Gemini's left sidebar (Chats & Notebooks) safely without ever
     triggering `Ctrl+Shift+O` (New Chat) or typing into the prompt box.
     """
     # 1. Prefer direct Windows UI Automation exact/substring click in the left half
-    ok, detail = _try_uia_click_sidebar_item(chat_name)
+    ok, detail = _try_uia_click_sidebar_item(chat_name, hwnd=hwnd)
     if ok:
         _log(f"[ai_chat] Gemini UIA sidebar match: {detail}.", player)
         return f"Opened Gemini chat/notebook '{chat_name}'."
@@ -248,7 +265,7 @@ def _navigate_gemini_sidebar(chat_name: str, player=None) -> str:
 
     # 2. Fallback: click Gemini's own sidebar Search magnifying glass icon via UIA
     if _PYAUTOGUI:
-        s_ok, s_detail = _try_uia_gemini_sidebar_search(chat_name)
+        s_ok, s_detail = _try_uia_gemini_sidebar_search(chat_name, hwnd=hwnd)
         if s_ok:
             _log(f"[ai_chat] Gemini sidebar search: {s_detail}.", player)
             return (
@@ -289,8 +306,10 @@ def open_ai_chat(
     display = spec["display"]
 
     # Step 1: Focus existing window first, otherwise launch app or web URL.
+    target_hwnd: Optional[int] = None
     focused = False
     try:
+        target_hwnd = find_existing_app_hwnd(spec["open_name"])
         focused = bool(focus_existing_app_window(spec["open_name"]))
     except Exception:
         focused = False
@@ -302,6 +321,7 @@ def open_ai_chat(
             res = open_app(parameters={"app_name": spec["open_name"]}, player=player)
             _log(f"[ai_chat] Launch result for {display}: {res}", player)
             time.sleep(2.3 if canonical == "gemini" else 1.5)
+            target_hwnd = find_existing_app_hwnd(spec["open_name"])
         except Exception:
             try:
                 webbrowser.open(spec["url"])
@@ -316,7 +336,7 @@ def open_ai_chat(
     # Step 2: App-specific safe chat navigation.
     if spec.get("strategy") == "sidebar_find":
         try:
-            return _navigate_gemini_sidebar(raw_chat, player=player)
+            return _navigate_gemini_sidebar(raw_chat, player=player, hwnd=target_hwnd)
         except Exception as exc:
             _log(f"[ai_chat] Gemini sidebar navigation failed: {exc}", player)
             return (
