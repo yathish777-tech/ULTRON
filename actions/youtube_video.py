@@ -1,5 +1,6 @@
 #youtube_video.py
 import json
+import os
 import re
 import sys
 import time
@@ -8,6 +9,8 @@ import shutil
 from pathlib import Path
 from datetime import datetime
 from urllib.parse import quote_plus
+
+from memory.task_history import record_task
 
 try:
     import pyautogui
@@ -62,6 +65,90 @@ def _get_api_key() -> str:
         return json.load(f)["gemini_api_key"]
 
 
+_YT_APP_CACHE: dict[str, object] | None = None
+_WIN_HIDE: dict[str, object] = (
+    {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)}
+    if sys.platform == "win32"
+    else {}
+)
+
+
+def _find_pwa_browser_exe() -> str | None:
+    """Locate Edge or Chrome executable for standalone `--app=<url>` YouTube playback."""
+    candidates = [
+        Path(os.environ.get("ProgramFiles(x86)", "")) / "Microsoft" / "Edge" / "Application" / "msedge.exe",
+        Path(os.environ.get("ProgramFiles", "")) / "Microsoft" / "Edge" / "Application" / "msedge.exe",
+        Path(os.environ.get("ProgramFiles", "")) / "Google" / "Chrome" / "Application" / "chrome.exe",
+        Path(os.environ.get("ProgramFiles(x86)", "")) / "Google" / "Chrome" / "Application" / "chrome.exe",
+        Path(os.environ.get("LOCALAPPDATA", "")) / "Google" / "Chrome" / "Application" / "chrome.exe",
+    ]
+    for c in candidates:
+        if c.is_file():
+            return str(c)
+    return shutil.which("msedge") or shutil.which("chrome")
+
+
+def detect_installed_youtube_app(refresh: bool = False) -> dict[str, object]:
+    """
+    Silently detect an installed YouTube desktop app (PWA / Start Menu shortcut)
+    without pressing the Windows key or flashing the Start Menu.
+    Returns {"found": bool, "kind": "lnk"|"start_app"|"none", "target": str, "name": str}.
+    """
+    global _YT_APP_CACHE
+    if _YT_APP_CACHE is not None and not refresh:
+        return dict(_YT_APP_CACHE)
+
+    info: dict[str, object] = {"found": False, "kind": "none", "target": "", "name": ""}
+    if not is_windows():
+        _YT_APP_CACHE = info
+        return dict(info)
+
+    # 1. Check Start Menu\Programs (including Chrome Apps / Edge Apps subfolders)
+    search_roots = []
+    for env_key in ("APPDATA", "PROGRAMDATA"):
+        base = os.environ.get(env_key, "")
+        if base:
+            prog = Path(base) / "Microsoft" / "Windows" / "Start Menu" / "Programs"
+            if prog.is_dir():
+                search_roots.append(prog)
+    for root in search_roots:
+        for lnk in sorted(root.rglob("*YouTube*.lnk")):
+            if lnk.is_file():
+                info = {"found": True, "kind": "lnk", "target": str(lnk), "name": lnk.stem}
+                _YT_APP_CACHE = info
+                return dict(info)
+
+    # 2. Hidden PowerShell Get-StartApps lookup for PWA / Microsoft Store AppID
+    try:
+        proc = subprocess.run(
+            [
+                "powershell",
+                "-NoProfile",
+                "-Command",
+                "Get-StartApps | Where-Object { $_.Name -like '*YouTube*' } | Select-Object -First 1 Name,AppID | ConvertTo-Json -Compress",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=8,
+            **_WIN_HIDE,
+        )
+        raw = (proc.stdout or "").strip()
+        if raw:
+            data = json.loads(raw)
+            if isinstance(data, dict) and data.get("AppID"):
+                info = {
+                    "found": True,
+                    "kind": "start_app",
+                    "target": str(data["AppID"]),
+                    "name": str(data.get("Name") or "YouTube"),
+                }
+    except Exception as exc:
+        print(f"[YouTube] StartApps check skipped: {exc}")
+
+    _YT_APP_CACHE = info
+    return dict(info)
+
+
 def _open_url(url: str) -> None:
     try:
         if is_mac():
@@ -69,9 +156,48 @@ def _open_url(url: str) -> None:
         elif is_linux():
             subprocess.Popen(["xdg-open", url])
         else:
-            subprocess.Popen(["cmd", "/c", "start", "", url], shell=False)
+            subprocess.Popen(["cmd", "/c", "start", "", url], shell=False, **_WIN_HIDE)
     except Exception as e:
-        print(f"[YouTube] âš ï¸ open_url failed: {e}")
+        print(f"[YouTube] open_url failed: {e}")
+
+
+def _open_in_youtube_app(url: str) -> tuple[bool, str]:
+    """
+    Open the song URL silently in the installed YouTube desktop app (PWA standalone
+    window) with zero Start Menu flash and zero Win key press. Falls back cleanly
+    to the default browser only if no installed YouTube app is found.
+    """
+    if not is_windows():
+        _open_url(url)
+        return True, "default browser"
+
+    yt_app = detect_installed_youtube_app()
+    if yt_app.get("found"):
+        browser_exe = _find_pwa_browser_exe()
+        if browser_exe:
+            try:
+                subprocess.Popen(
+                    [browser_exe, f"--app={url}"],
+                    shell=False,
+                    **_WIN_HIDE,
+                )
+                return True, f"YouTube app window ({yt_app.get('name') or 'YouTube'})"
+            except Exception as exc:
+                print(f"[YouTube] PWA --app launch failed ({exc}); trying fallback.")
+        target = str(yt_app.get("target") or "")
+        kind = str(yt_app.get("kind") or "")
+        try:
+            if kind == "lnk" and target:
+                os.startfile(target)
+                return True, f"YouTube shortcut ({yt_app.get('name')})"
+            if kind == "start_app" and target:
+                subprocess.Popen(["explorer.exe", f"shell:AppsFolder\\{target}"], **_WIN_HIDE)
+                return True, f"YouTube StartApp ({yt_app.get('name')})"
+        except Exception as exc:
+            print(f"[YouTube] Installed app fallback failed ({exc}).")
+
+    _open_url(url)
+    return False, "default browser (YouTube app not found)"
 
 def _scrape_first_video_url(query: str) -> str | None:
 
@@ -126,7 +252,7 @@ def _ask_for_url(prompt_text: str = "YouTube video URL:") -> str | None:
             root = tk.Tk()
             root.withdraw()
 
-        url = simpledialog.askstring("J.A.R.V.I.S", prompt_text, parent=root)
+        url = simpledialog.askstring("VISION", prompt_text, parent=root)
         return url.strip() if url else None
     except Exception as e:
         print(f"[YouTube] âš ï¸ URL dialog failed: {e}")
@@ -290,18 +416,22 @@ def _handle_play(parameters: dict, player) -> str:
     video_url = _scrape_first_video_url(query)
 
     if video_url:
-        print(f"[YouTube] â–¶ï¸ Opening: {video_url}")
-        _open_url(video_url)
-        return f"Playing: {query}"
+        print(f"[YouTube] Opening: {video_url}")
+        used_app, via = _open_in_youtube_app(video_url)
+        record_task("youtube_play", "Complete", detail=f"{query[:50]} via {via}")
+        if player:
+            player.write_log(f"[YouTube] Playing '{query}' via {via}")
+        return f"Playing '{query}' in {via}."
 
-    print(f"[YouTube] âš ï¸ Scrape failed, opening filtered search page")
+    print("[YouTube] Scrape failed, opening filtered search page")
     fallback_url = (
         f"https://www.youtube.com/results"
         f"?search_query={quote_plus(query)}"
         f"&sp={_YT_VIDEO_FILTER}"
     )
-    _open_url(fallback_url)
-    return f"Opened YouTube search for: {query} (manual selection required)"
+    _used_app, via = _open_in_youtube_app(fallback_url)
+    record_task("youtube_play", "Not Complete", detail=f"search fallback: {query[:50]}")
+    return f"Opened YouTube search for: {query} via {via} (manual selection required)"
 
 
 def _handle_summarize(parameters: dict, player, speak) -> str:
