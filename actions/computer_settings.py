@@ -649,8 +649,148 @@ def focus_search():
         pyautogui.hotkey("ctrl", "l")
 
 
-def pause_video():
-    pyautogui.press("space")
+VK_MEDIA_NEXT_TRACK = 0xB0
+VK_MEDIA_PREV_TRACK = 0xB1
+VK_MEDIA_PLAY_PAUSE = 0xB3
+_KEYEVENTF_KEYUP = 0x0002
+
+
+def _send_media_vk(vk_code: int) -> bool:
+    """Tier 1: Send a Windows Media Virtual Key (same session shown in Win + A)."""
+    if _OS != "Windows":
+        return False
+    try:
+        import ctypes
+
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        user32.keybd_event(int(vk_code), 0, 0, 0)
+        time.sleep(0.02)
+        user32.keybd_event(int(vk_code), 0, _KEYEVENTF_KEYUP, 0)
+        return True
+    except Exception as exc:
+        print(f"[Media] keybd_event failed (vk=0x{vk_code:02X}): {exc}")
+        return False
+
+
+def _winsdk_media_control(command: str) -> tuple[bool, str]:
+    """Tier 2: Toggle/skip active media session via WinRT GSMTC (if winsdk is installed)."""
+    try:
+        import asyncio
+        from winsdk.windows.media.control import (  # type: ignore
+            GlobalSystemMediaTransportControlsSessionManager as MediaManager,
+        )
+    except Exception:
+        return False, "winsdk unavailable"
+
+    async def _run():
+        mgr = await MediaManager.request_async()
+        session = mgr.get_current_session()
+        if session is None:
+            return False, "no active media session"
+        title = ""
+        try:
+            props = await session.try_get_media_properties_async()
+            title = (getattr(props, "title", "") or "").strip()
+        except Exception:
+            pass
+
+        if command == "play_pause":
+            ok = bool(await session.try_toggle_play_pause_async())
+            verb = "Toggled playback"
+        elif command == "next":
+            ok = bool(await session.try_skip_next_async())
+            verb = "Skipped to next track"
+        else:
+            ok = bool(await session.try_skip_previous_async())
+            verb = "Went to previous track"
+
+        label = f"{verb} for '{title}'." if title else f"{verb}."
+        return ok, label
+
+    try:
+        loop = asyncio.new_event_loop()
+        try:
+            return loop.run_until_complete(_run())
+        finally:
+            loop.close()
+    except Exception as exc:
+        return False, f"GSMTC error: {exc}"
+
+
+def _quick_settings_media_click(command: str) -> tuple[bool, str]:
+    """Tier 3: Open Win + A Quick Settings, click the media card button via UIA, and close."""
+    if _OS != "Windows":
+        return False, "Windows only"
+    try:
+        import uiautomation as auto  # type: ignore
+    except Exception:
+        return False, "uiautomation unavailable"
+
+    target_words = {
+        "play_pause": ("pause", "play"),
+        "next": ("next",),
+        "prev": ("previous", "prev"),
+    }.get(command, ("pause", "play"))
+
+    try:
+        pyautogui.hotkey("win", "a")
+        time.sleep(0.45)
+        win = auto.GetForegroundControl()
+        if win is None:
+            pyautogui.press("escape")
+            return False, "Quick Settings window not found"
+        for ctrl, _depth in auto.WalkControl(win, includeTop=False, maxDepth=14):
+            if getattr(ctrl, "ControlTypeName", "") != "ButtonControl":
+                continue
+            name = (getattr(ctrl, "Name", "") or "").strip()
+            nl = name.lower()
+            if any(w == nl or w in nl for w in target_words):
+                ctrl.Click(simulateMove=False)
+                time.sleep(0.15)
+                pyautogui.press("escape")
+                return True, f"Clicked '{name}' in Win+A media card."
+        pyautogui.press("escape")
+        return False, "media control button not found in Win+A"
+    except Exception as exc:
+        try:
+            pyautogui.press("escape")
+        except Exception:
+            pass
+        return False, f"Win+A fallback error: {exc}"
+
+
+def _dispatch_media(command: str, vk_code: int, ok_msg: str) -> str:
+    # Tier 1: Instant hardware/global media virtual key (no UI flash)
+    if _send_media_vk(vk_code):
+        return ok_msg
+    # Tier 2: WinRT GSMTC session manager
+    ok2, detail2 = _winsdk_media_control(command)
+    if ok2:
+        return detail2
+    # Tier 3: Win + A Quick Settings UIA fallback
+    ok3, detail3 = _quick_settings_media_click(command)
+    if ok3:
+        return detail3
+    return f"Could not control media ({detail2}; {detail3})."
+
+
+def media_play_pause() -> str:
+    """Pause or resume the active Windows media session (YouTube, Spotify, etc.)."""
+    return _dispatch_media("play_pause", VK_MEDIA_PLAY_PAUSE, "Toggled media play/pause.")
+
+
+def media_next() -> str:
+    """Skip to the next track/video in the active Windows media session."""
+    return _dispatch_media("next", VK_MEDIA_NEXT_TRACK, "Skipped to next track.")
+
+
+def media_prev() -> str:
+    """Go back to the previous track/video in the active Windows media session."""
+    return _dispatch_media("prev", VK_MEDIA_PREV_TRACK, "Returned to previous track.")
+
+
+def pause_video() -> str:
+    return media_play_pause()
 
 
 def refresh_page():
@@ -1023,8 +1163,18 @@ ACTION_MAP: dict[str, Any] = {
     "brightness_down":              brightness_down,
     "sleep_display":                sleep_display,
     "screen_off":                   sleep_display,
-    "pause_video":                  pause_video,
-    "play_pause":                   pause_video,
+    "media_play_pause":             media_play_pause,
+    "pause_media":                  media_play_pause,
+    "resume_media":                 media_play_pause,
+    "pause_video":                  media_play_pause,
+    "pause_song":                   media_play_pause,
+    "play_pause":                   media_play_pause,
+    "media_next":                   media_next,
+    "next_track":                   media_next,
+    "next_song":                    media_next,
+    "media_prev":                   media_prev,
+    "previous_track":               media_prev,
+    "previous_song":                media_prev,
     "close":                        close_window,
     "close_notepad":                close_notepad,
     "close_app":                    close_app,

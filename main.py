@@ -409,14 +409,17 @@ TOOL_DECLARATIONS = [
         "description": (
             "Controls the computer: exact/relative volume (set_volume 0-100, adjust_volume delta, "
             "mute, unmute), exact/relative screen brightness (set_brightness 0-100, adjust_brightness delta), "
+            "media playback control (media_play_pause / pause_media / resume_media / pause_video / pause_song, "
+            "media_next / next_song, media_prev / previous_song), "
             "system_audio_brightness_status, window management, keyboard shortcuts, typing text, "
             "closing apps, fullscreen, dark mode, WiFi, restart, shutdown, scrolling, tabs, zoom, "
-            "lock screen, refresh/reload page. Supports English and Tamil voice commands."
+            "lock screen, refresh/reload page. Supports English ('pause the video', 'resume', 'next song') "
+            "and Tamil ('பாட்டை நிறுத்து', 'வீடியோவை pause பண்ணு', 'resume பண்ணு') voice commands."
         ),
         "parameters": {
             "type": "OBJECT",
             "properties": {
-                "action":      {"type": "STRING", "description": "Action name, e.g. set_volume | adjust_volume | mute | unmute | set_brightness | adjust_brightness | system_audio_brightness_status | screenshot | dark_mode | toggle_wifi"},
+                "action":      {"type": "STRING", "description": "Action name, e.g. media_play_pause | pause_media | resume_media | media_next | media_prev | set_volume | adjust_volume | mute | unmute | set_brightness | adjust_brightness | system_audio_brightness_status | screenshot | dark_mode | toggle_wifi"},
                 "description": {"type": "STRING", "description": "Natural language description in English or Tamil"},
                 "value":       {"type": "STRING", "description": "Optional value: volume/brightness level 0-100, signed delta like +15/-10, text to type, etc."}
             },
