@@ -55,7 +55,7 @@ def _resolve_save_path(output_path: str, language: str) -> Path:
         p = Path(output_path)
         return p if p.is_absolute() else DESKTOP / p
     ext = ext_map.get((language or "python").lower(), ".py")
-    return DESKTOP / f"jarvis_code{ext}"
+    return DESKTOP / f"VISION_code{ext}"
 
 
 def _read_file(file_path: str) -> tuple[str, str]:
@@ -95,13 +95,13 @@ def _has_error(output: str) -> bool:
 def _take_screenshot() -> Path | None:
     try:
         import pyautogui
-        screenshot_path = Path.home() / "Desktop" / f"jarvis_debug_{int(time.time())}.png"
+        screenshot_path = Path.home() / "Desktop" / f"VISION_debug_{int(time.time())}.png"
         screenshot = pyautogui.screenshot()
         screenshot.save(str(screenshot_path))
-        print(f"[Code] 📸 Screenshot: {screenshot_path}")
+        print(f"[Code] ðŸ“¸ Screenshot: {screenshot_path}")
         return screenshot_path
     except Exception as e:
-        print(f"[Code] ⚠️ Screenshot failed: {e}")
+        print(f"[Code] âš ï¸ Screenshot failed: {e}")
         return None
 
 
@@ -115,10 +115,10 @@ _VALID_INTENTS = {"write", "edit", "explain", "run", "build", "screen_debug", "o
 
 def _detect_intent(description: str, file_path: str, code: str) -> str:
     """
-    Dil bağımsız niyet tespiti — sabit anahtar kelime listesi YOK.
-    Kullanıcı hangi dilde konuşursa konuşsun, açıklama Gemini'ye
-    sınıflandırtılır. API'ye ulaşılamazsa dile bakmayan yapısal
-    ipuçlarına (dosya diskte var mı, kod verilmiş mi) düşülür.
+    Dil baÄŸÄ±msÄ±z niyet tespiti â€” sabit anahtar kelime listesi YOK.
+    KullanÄ±cÄ± hangi dilde konuÅŸursa konuÅŸsun, aÃ§Ä±klama Gemini'ye
+    sÄ±nÄ±flandÄ±rtÄ±lÄ±r. API'ye ulaÅŸÄ±lamazsa dile bakmayan yapÄ±sal
+    ipuÃ§larÄ±na (dosya diskte var mÄ±, kod verilmiÅŸ mi) dÃ¼ÅŸÃ¼lÃ¼r.
     """
     desc        = (description or "").strip()
     file_exists = bool(file_path) and Path(file_path).exists()
@@ -150,9 +150,9 @@ def _detect_intent(description: str, file_path: str, code: str) -> str:
             if ans in _VALID_INTENTS:
                 return ans
         except Exception as e:
-            print(f"[Code] Intent classification failed ({e}) — structural fallback")
+            print(f"[Code] Intent classification failed ({e}) â€” structural fallback")
 
-    # Yapısal geri dönüş — hiçbir dile bağlı değil
+    # YapÄ±sal geri dÃ¶nÃ¼ÅŸ â€” hiÃ§bir dile baÄŸlÄ± deÄŸil
     if file_exists:
         return "edit" if desc else "explain"
     if code:
@@ -187,7 +187,7 @@ def _fix_code(code: str, error_output: str, description: str) -> str:
     model  = _get_gemini()
     prompt = f"""You are an expert debugger.
 The code below failed with the following error. Fix it.
-Return ONLY the corrected code — no explanation, no markdown, no backticks.
+Return ONLY the corrected code â€” no explanation, no markdown, no backticks.
 
 Original goal: {description}
 
@@ -250,7 +250,7 @@ def _build(description, language, output_path, args, timeout, speak=None, player
 
     try:
         code, path = _write(description, lang, output_path, player)
-        print(f"[Code] ✅ Written: {path}")
+        print(f"[Code] âœ… Written: {path}")
     except Exception as e:
         msg = f"Could not write initial code: {e}"
         if speak: speak(msg)
@@ -258,7 +258,7 @@ def _build(description, language, output_path, args, timeout, speak=None, player
 
     last_output = ""
     for attempt in range(1, MAX_BUILD_ATTEMPTS + 1):
-        print(f"[Code] 🔄 Attempt {attempt}/{MAX_BUILD_ATTEMPTS}")
+        print(f"[Code] ðŸ”„ Attempt {attempt}/{MAX_BUILD_ATTEMPTS}")
         if player:
             player.write_log(f"[Code] Attempt {attempt}...")
 
@@ -273,7 +273,7 @@ def _build(description, language, output_path, args, timeout, speak=None, player
             if speak: speak(msg)
             return f"{msg}\n\nOutput:\n{last_output}"
 
-        print(f"[Code] ⚠️ Error on attempt {attempt}, fixing...")
+        print(f"[Code] âš ï¸ Error on attempt {attempt}, fixing...")
         if player:
             player.write_log(f"[Code] Fixing (attempt {attempt})...")
 
@@ -299,7 +299,7 @@ def _write_action(description, language, output_path, player) -> str:
         player.write_log("[Code] Writing code...")
     try:
         code, path = _write(description, language, output_path, player)
-        print(f"[Code] ✅ Written: {path}")
+        print(f"[Code] âœ… Written: {path}")
         return f"Code written. Saved to: {path}\n\nPreview:\n{_preview(code)}"
     except Exception as e:
         return f"Could not generate code: {e}"
@@ -321,7 +321,7 @@ def _edit_action(file_path, instruction, player) -> str:
     model  = _get_gemini()
     prompt = f"""You are an expert code editor.
 Apply the following change to the code below.
-Return ONLY the complete updated code — no explanation, no markdown, no backticks.
+Return ONLY the complete updated code â€” no explanation, no markdown, no backticks.
 
 Change: {instruction}
 
@@ -337,7 +337,7 @@ Updated code:"""
         return f"Could not edit code: {e}"
 
     status = _save_file(Path(file_path), edited)
-    print(f"[Code] ✅ Edited: {file_path}")
+    print(f"[Code] âœ… Edited: {file_path}")
     return f"File edited. {status}\n\nPreview:\n{_preview(edited)}"
 
 
@@ -355,7 +355,7 @@ def _explain_action(file_path, code, player) -> str:
     model  = _get_gemini()
     prompt = f"""Explain what this code does in simple, clear language.
 Focus on: what it does, how it works, and any important details.
-Be concise — 3 to 6 sentences maximum.
+Be concise â€” 3 to 6 sentences maximum.
 
 Code:
 {code[:4000]}
@@ -397,12 +397,12 @@ def _optimize_action(file_path, code, language, output_path, player) -> str:
 
     prompt = f"""You are an expert {lang} developer and code reviewer.
 Optimize the following code for:
-1. Performance — eliminate unnecessary operations, use efficient data structures
-2. Readability — clear variable names, proper formatting, logical structure
-3. Best practices — modern {lang} patterns, error handling, type hints if applicable
+1. Performance â€” eliminate unnecessary operations, use efficient data structures
+2. Readability â€” clear variable names, proper formatting, logical structure
+3. Best practices â€” modern {lang} patterns, error handling, type hints if applicable
 4. Remove dead code, redundant comments, and unnecessary complexity
 
-Return ONLY the optimized code — no explanation, no markdown, no backticks.
+Return ONLY the optimized code â€” no explanation, no markdown, no backticks.
 
 Original code:
 {code[:6000]}
@@ -422,7 +422,7 @@ Optimized code:"""
         save_path = _resolve_save_path(output_path, lang)
 
     status = _save_file(save_path, optimized)
-    print(f"[Code] ✅ Optimized: {save_path}")
+    print(f"[Code] âœ… Optimized: {save_path}")
 
     original_lines  = len(code.splitlines())
     optimized_lines = len(optimized.splitlines())
@@ -430,8 +430,8 @@ Optimized code:"""
 
     return (
         f"Code optimized. {status}\n"
-        f"Lines: {original_lines} → {optimized_lines} "
-        f"({'−' if diff > 0 else '+'}{abs(diff)} lines)\n\n"
+        f"Lines: {original_lines} â†’ {optimized_lines} "
+        f"({'âˆ’' if diff > 0 else '+'}{abs(diff)} lines)\n\n"
         f"Preview:\n{_preview(optimized)}"
     )
 
@@ -441,7 +441,7 @@ def _screen_debug_action(description, file_path, player, speak=None) -> str:
     if player:
         player.write_log("[Code] Taking screenshot for analysis...")
 
-    print("[Code] 📸 Capturing screen for debug...")
+    print("[Code] ðŸ“¸ Capturing screen for debug...")
 
 
     screenshot_path = _take_screenshot()
@@ -453,7 +453,7 @@ def _screen_debug_action(description, file_path, player, speak=None) -> str:
     if file_path:
         file_content, err = _read_file(file_path)
         if err:
-            print(f"[Code] ⚠️ Could not read file: {err}")
+            print(f"[Code] âš ï¸ Could not read file: {err}")
 
     try:
         from google import genai
@@ -493,7 +493,7 @@ Be specific and actionable. If you see an error message, quote it exactly."""
         )
 
         analysis = response.text.strip()
-        print(f"[Code] ✅ Screen analysis complete")
+        print(f"[Code] âœ… Screen analysis complete")
 
         try:
             screenshot_path.unlink()
@@ -507,8 +507,8 @@ Be specific and actionable. If you see an error message, quote it exactly."""
                 fixed_code = code_match.group(1).strip()
                 save_path  = Path(file_path)
                 _save_file(save_path, fixed_code)
-                analysis += f"\n\n✅ Fixed code has been saved to: {file_path}"
-                print(f"[Code] ✅ Fixed code saved: {file_path}")
+                analysis += f"\n\nâœ… Fixed code has been saved to: {file_path}"
+                print(f"[Code] âœ… Fixed code saved: {file_path}")
 
         return analysis
 
@@ -535,7 +535,7 @@ def code_helper(
         action      : write | edit | explain | run | build | screen_debug | optimize | auto
         description : What the code should do / what change to make / what problem to analyze
         language    : Programming language (default: python)
-        output_path : Where to save — user specifies full path or filename
+        output_path : Where to save â€” user specifies full path or filename
         file_path   : Path to existing file (edit / explain / run / build / optimize)
         code        : Raw code string (explain/optimize without a file)
         args        : CLI argument list for run/build
@@ -553,7 +553,7 @@ def code_helper(
 
     if action == "auto":
         action = _detect_intent(description, file_path, code)
-        print(f"[Code] 🤖 Auto-detected: {action}")
+        print(f"[Code] ðŸ¤– Auto-detected: {action}")
 
     if action == "write":
         return _write_action(description, language, output_path, player)

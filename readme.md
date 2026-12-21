@@ -1,4 +1,4 @@
-﻿# 🤖 JARVIS (MARK LI) — Advanced AI Assistant & Autonomous Voice Agent
+# ?? VISION (VISION) — Advanced AI Assistant & Autonomous Voice Agent
 
 [![Python 3.11](https://img.shields.io/badge/python-3.11-blue.svg)](https://www.python.org/downloads/release/python-3110/)
 [![Tests](https://img.shields.io/badge/unit%20tests-50%20passed-brightgreen.svg)]()
@@ -8,18 +8,18 @@ An autonomous, multi-modal personal AI assistant capable of real-time voice conv
 
 ---
 
-## 🌟 Key Highlights
+## ?? Key Highlights
 
-- **🎙️ Real-Time 2-Way WhatsApp Voice Bridge**: Automatically calls contacts on WhatsApp Desktop, captures remote voice via WASAPI loopback, detects speech via adaptive VAD, transcribes via CUDA-accelerated aster-whisper, generates contextual responses via Ollama (llama3.2), and speaks back into the call using EdgeTTS and Virtual Audio Cable with self-echo cancellation.
-- **🧠 Hybrid Intelligence**: Works seamlessly with Google Gemini Live API for cloud multimodal streaming, or completely offline with local LLMs (Ollama llama3.2, llama3.1, qwen, gemma).
-- **🚀 GPU-Accelerated Speech Processing**: Native CUDA support on NVIDIA GPUs (e.g. RTX 3050+) for ultra-fast Whisper speech-to-text with automatic graceful CPU fallback (int8).
-- **🚁 Drone Flight Control Plugin**: Autonomous physical and simulated drone control for KY-UFO drones with automatic calibration and countdown sequence.
-- **🖥️ Desktop & OS Automation**: Full control over windows, system volume, browser navigation, YouTube, files, apps, and hardware telemetry.
-- **🧩 Zero-Code Plugin Engine**: Drop any .py file into plugins/ and JARVIS dynamically registers the skill on launch with crash isolation.
+- **??? Real-Time 2-Way WhatsApp Voice Bridge**: Automatically calls contacts on WhatsApp Desktop, captures remote voice via WASAPI loopback, detects speech via adaptive VAD, transcribes via CUDA-accelerated aster-whisper, generates contextual responses via Ollama (llama3.2), and speaks back into the call using EdgeTTS and Virtual Audio Cable with self-echo cancellation.
+- **?? Hybrid Intelligence**: Works seamlessly with Google Gemini Live API for cloud multimodal streaming, or completely offline with local LLMs (Ollama llama3.2, llama3.1, qwen, gemma).
+- **?? GPU-Accelerated Speech Processing**: Native CUDA support on NVIDIA GPUs (e.g. RTX 3050+) for ultra-fast Whisper speech-to-text with automatic graceful CPU fallback (int8).
+- **?? Drone Flight Control Plugin**: Autonomous physical and simulated drone control for KY-UFO drones with automatic calibration and countdown sequence.
+- **??? Desktop & OS Automation**: Full control over windows, system volume, browser navigation, YouTube, files, apps, and hardware telemetry.
+- **?? Zero-Code Plugin Engine**: Drop any .py file into plugins/ and VISION dynamically registers the skill on launch with crash isolation.
 
 ---
 
-## 📋 System Prerequisites
+## ?? System Prerequisites
 
 | Component | Minimum Requirement | Recommended |
 |---|---|---|
@@ -31,13 +31,13 @@ An autonomous, multi-modal personal AI assistant capable of real-time voice conv
 
 ---
 
-## 🛠️ Step-by-Step Setup Guide
+## ??? Step-by-Step Setup Guide
 
 ### 1. Clone the Repository
 
 `powershell
-git clone https://github.com/deestudio028-droid/jarvis.git
-cd jarvis
+git clone https://github.com/deestudio028-droid/VISION.git
+cd VISION
 `
 
 ### 2. Set Up a Python Virtual Environment
@@ -81,7 +81,7 @@ Edit config/api_keys.json:
         "whatsapp_monitor": true,
         "whatsapp_voice_bridge": true
     },
-    "assistant_name": "JARVIS",
+    "assistant_name": "VISION",
     "user_name": "Sir",
     "ui_color": "#00d4ff"
 }
@@ -109,9 +109,9 @@ To enable two-way AI voice calls through WhatsApp:
 
 ---
 
-## 🚀 Running the Assistant
+## ?? Running the Assistant
 
-### Launching the Full JARVIS HUD Interface
+### Launching the Full VISION HUD Interface
 Starts the futuristic PyQt6 HUD with visual waveforms, telemetry, camera feed, and Gemini Live streaming:
 
 `powershell
@@ -132,29 +132,29 @@ python live_test_bridge.py "My World" --debug-audio
 **Conversation Flow:**
 `	ext
 WhatsApp Call Initiated
-       ↓
+       ?
 Remote Person Answers
-       ↓
+       ?
 WASAPI Loopback Captures Audio
-       ↓
+       ?
 Adaptive VAD Detects Speech
-       ↓
+       ?
 Whisper Transcribes Speech (CUDA)
-       ↓
+       ?
 Ollama (llama3.2) Generates Concise Response
-       ↓
+       ?
 EdgeTTS Speaks Response into Virtual Audio Cable
-       ↓
-Remote Person Hears JARVIS in Real Time
-       ↓
+       ?
+Remote Person Hears VISION in Real Time
+       ?
 (Acoustic Cooldown & Self-Hearing Discard)
-       ↓
+       ?
 Next Turn Repeats Continuously
 `
 
 ---
 
-## 🧪 Testing and Verification
+## ?? Testing and Verification
 
 Run the automated test suite (50 unit tests covering call logic, audio loopback recovery, VAD adaptation, and LLM 404 resilience):
 
@@ -174,35 +174,35 @@ python -c "from core.llm_client import check_llm_readiness; check_llm_readiness(
 
 ---
 
-## 📁 Repository Structure
+## ?? Repository Structure
 
 `	ext
-jarvis/
-├── main.py                          # Main entry point & Gemini Live loop
-├── ui.py                            # Futuristic PyQt6 interface & HUD
-├── setup.py                         # First-time configuration wizard
-├── live_test_bridge.py              # WhatsApp 2-way live conversation bridge runner
-├── requirements.txt                 # Project dependencies
-├── core/
-│   ├── llm_client.py                # Ollama & OpenAI API streaming client
-│   ├── stt.py                       # Faster-Whisper (CUDA) & Vosk offline STT
-│   ├── tts.py                       # EdgeTTS & local TTS player with device routing
-│   └── plugin_loader.py             # Dynamic plugin discovery & crash isolation
-├── plugins/
-│   ├── whatsapp_voice_bridge.py     # 2-way audio call state machine & VAD
-│   ├── whatsapp_desktop_call.py     # WhatsApp Desktop UIA / keyboard automation
-│   ├── whatsapp_monitor.py          # Notification monitoring
-│   └── ky_ufo_drone.py              # Drone flight control plugin
-├── tests/
-│   ├── test_whatsapp_voice_bridge.py # 50 unit tests for bridge and audio safety
-│   ├── test_whatsapp_desktop_call.py # Tests for UI automation
-│   └── test_ky_ufo_drone.py         # Tests for drone telemetry & commands
-└── config/
-    └── api_keys.json.example        # Configuration template
+VISION/
++-- main.py                          # Main entry point & Gemini Live loop
++-- ui.py                            # Futuristic PyQt6 interface & HUD
++-- setup.py                         # First-time configuration wizard
++-- live_test_bridge.py              # WhatsApp 2-way live conversation bridge runner
++-- requirements.txt                 # Project dependencies
++-- core/
+¦   +-- llm_client.py                # Ollama & OpenAI API streaming client
+¦   +-- stt.py                       # Faster-Whisper (CUDA) & Vosk offline STT
+¦   +-- tts.py                       # EdgeTTS & local TTS player with device routing
+¦   +-- plugin_loader.py             # Dynamic plugin discovery & crash isolation
++-- plugins/
+¦   +-- whatsapp_voice_bridge.py     # 2-way audio call state machine & VAD
+¦   +-- whatsapp_desktop_call.py     # WhatsApp Desktop UIA / keyboard automation
+¦   +-- whatsapp_monitor.py          # Notification monitoring
+¦   +-- ky_ufo_drone.py              # Drone flight control plugin
++-- tests/
+¦   +-- test_whatsapp_voice_bridge.py # 50 unit tests for bridge and audio safety
+¦   +-- test_whatsapp_desktop_call.py # Tests for UI automation
+¦   +-- test_ky_ufo_drone.py         # Tests for drone telemetry & commands
++-- config/
+    +-- api_keys.json.example        # Configuration template
 `
 
 ---
 
-## ⚠️ License
+## ?? License
 
 Personal and non-commercial educational use. Licensed under **[Creative Commons BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/)**.
