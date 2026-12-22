@@ -12,6 +12,7 @@ from pathlib import Path
 
 import psutil
 from PyQt6.QtCore import (
+    QEvent,
     QPointF,
     QRectF,
     QThread,
@@ -36,7 +37,9 @@ from PyQt6.QtGui import (
     QShortcut,
 )
 from PyQt6.QtWidgets import (
+    QAbstractSpinBox,
     QApplication,
+    QComboBox,
     QFileDialog,
     QFrame,
     QHBoxLayout,
@@ -44,6 +47,7 @@ from PyQt6.QtWidgets import (
     QLineEdit,
     QMainWindow,
     QMenu,
+    QPlainTextEdit,
     QPushButton,
     QScrollArea,
     QSizePolicy,
@@ -54,6 +58,8 @@ from PyQt6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
+
+from core.ptt import PTTController
 
 from gui.neuron_reactor import NeuronReactorWidget, WaveformBarWidget
 from gui.neuron_theme import (
@@ -1425,10 +1431,69 @@ class RemoteKeyOverlay(QWidget):
         self.closed.emit()
 
 
+def _is_text_input_widget(widget) -> bool:
+    """Return True if focus is inside an editable text field where 'V' should type normally."""
+    if widget is None:
+        return False
+    if isinstance(widget, (QLineEdit, QTextEdit, QPlainTextEdit, QAbstractSpinBox)):
+        return True
+    if isinstance(widget, QComboBox) and widget.isEditable():
+        return True
+    return False
+
+
+class _PTTButton(QPushButton):
+    """Hold-to-talk Push-to-Talk button emitting press/release signals cleanly."""
+
+    ptt_pressed = pyqtSignal()
+    ptt_released = pyqtSignal()
+
+    def __init__(self, text: str = "V · PTT", parent=None):
+        super().__init__(text, parent)
+        self._active = False
+        self._pressed_mouse = False
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.setToolTip("Hold [V] or press & hold for Push-to-Talk (interrupts active speech)")
+
+    def set_ptt_active(self, active: bool, theme: dict[str, str] | None = None, tailing: bool = False) -> None:
+        self._active = bool(active)
+        t = theme or _ACTIVE_THEME
+        if tailing:
+            self.setText("… TAIL")
+        elif self._active:
+            self.setText("● PTT LIVE")
+        else:
+            self.setText("V · PTT")
+        self.setStyleSheet(
+            build_button_stylesheet(t, "ptt_active" if (self._active or tailing) else "ptt", radius=5, padding="0 6px")
+        )
+
+    def mousePressEvent(self, e) -> None:
+        if e.button() == Qt.MouseButton.LeftButton and self.isEnabled():
+            self._pressed_mouse = True
+            self.ptt_pressed.emit()
+            e.accept()
+            return
+        super().mousePressEvent(e)
+
+    def mouseReleaseEvent(self, e) -> None:
+        if e.button() == Qt.MouseButton.LeftButton and self._pressed_mouse:
+            self._pressed_mouse = False
+            self.ptt_released.emit()
+            e.accept()
+            return
+        super().mouseReleaseEvent(e)
+
+
 class MainWindow(QMainWindow):
     _log_sig = pyqtSignal(str)
     _state_sig = pyqtSignal(str)
     _mute_sig = pyqtSignal(bool)
+    _ptt_sig = pyqtSignal(bool)               # thread-safe PTT start/stop signal
+    _ptt_tail_sig = pyqtSignal(dict)          # thread-safe tail transition signal
+    _ptt_complete_sig = pyqtSignal(object, str)  # (prior_muted, prior_state) after tail drain
+    _wake_flash_sig = pyqtSignal()            # thread-safe [ WAKE ] badge pulse signal
     _content_sig = pyqtSignal(str, str)       # (title, text) — thread-safe content display
     _reconfig_sig = pyqtSignal()              # trigger setup overlay from any thread
     _camera_sig = pyqtSignal(bytes)           # show camera frame preview (small overlay)
@@ -1469,9 +1534,30 @@ class MainWindow(QMainWindow):
         self.on_text_command = None
         self.on_remote_clicked = None
         self.on_interrupt = None
+        self.on_ptt_start = None
+        self.on_ptt_tail = None
+        self.on_ptt_finalize = None
+        self.on_ptt_end = None
+        self.on_wake_suppress = None
+        self.on_wake_toggle = None
         self.get_plugins = None
         self._muted = False
         self._raw_state = "STANDBY"
+        self._ptt_active = False
+        self._wake_enabled = False
+        self._ptt = PTTController(
+            release_tail_ms=300,
+            on_barge_in=self._do_interrupt,
+            on_ptt_start=lambda: self.on_ptt_start() if self.on_ptt_start else None,
+            on_ptt_tail=lambda snap: (
+                self._ptt_tail_sig.emit(snap),
+                self.on_ptt_tail(snap) if self.on_ptt_tail else None,
+            ),
+            on_ptt_finalize=lambda snap: self.on_ptt_finalize(snap) if self.on_ptt_finalize else None,
+            on_ptt_end=lambda: self.on_ptt_end() if self.on_ptt_end else None,
+            on_ptt_complete=lambda pm, ps: self._ptt_complete_sig.emit(pm, ps),
+            on_wake_suppress=lambda s: self.on_wake_suppress(s) if self.on_wake_suppress else None,
+        )
         self._current_file: str | None = None
         self._remote_overlay: RemoteKeyOverlay | None = None
         self._customize_overlay: CustomizeOverlay | None = None
@@ -1567,9 +1653,15 @@ class MainWindow(QMainWindow):
         # Quick-access drawer (toggled from header ⚙) + Bottom utility bar sync
         self._quick_drawer = self._build_quick_drawer()
         self._update_autostart_btn(self._check_autostart())
-        from memory.config_manager import get_brief_enabled as _gbe
+        from memory.config_manager import get_brief_enabled as _gbe, get_wake_enabled as _gwe
 
         self._update_brief_btn(_gbe())
+        self._wake_enabled = _gwe()
+        self._update_wake_btn(self._wake_enabled)
+
+        self._wake_flash_tmr = QTimer(self)
+        self._wake_flash_tmr.setSingleShot(True)
+        self._wake_flash_tmr.timeout.connect(self._on_wake_flash_timeout)
 
         self._clock_tmr = QTimer(self)
         self._clock_tmr.timeout.connect(self._tick_clock)
@@ -1584,6 +1676,10 @@ class MainWindow(QMainWindow):
         self._log_sig.connect(self._log.append_log)
         self._state_sig.connect(self._apply_state)
         self._mute_sig.connect(self._set_muted)
+        self._ptt_sig.connect(self._on_ptt_sig)
+        self._ptt_tail_sig.connect(self._on_ptt_tail_ui)
+        self._ptt_complete_sig.connect(self._on_ptt_complete_ui)
+        self._wake_flash_sig.connect(self._on_wake_flash_ui)
         self._content_sig.connect(self._show_content)
         self._reconfig_sig.connect(self._show_setup)
         self._camera_sig.connect(self._show_camera_frame)
@@ -1612,6 +1708,11 @@ class MainWindow(QMainWindow):
         sc_full.activated.connect(self._toggle_fullscreen)
         sc_intr = QShortcut(QKeySequence("Escape"), self)
         sc_intr.activated.connect(self._do_interrupt)
+
+        app_inst = QApplication.instance()
+        if app_inst is not None:
+            app_inst.installEventFilter(self)
+            app_inst.aboutToQuit.connect(self._force_end_ptt)
 
         self._apply_state("STANDBY")
 
@@ -1664,10 +1765,61 @@ class MainWindow(QMainWindow):
             self._restore_from_tray()
 
     def closeEvent(self, event) -> None:
+        self._force_end_ptt()
+        if hasattr(self, "_wake_flash_tmr"):
+            self._wake_flash_tmr.stop()
+        app_inst = QApplication.instance()
+        if app_inst is not None:
+            try:
+                app_inst.removeEventFilter(self)
+            except Exception:
+                pass
         self.stop_camera_stream()
         if self._tray is not None:
             self._tray.hide()
         super().closeEvent(event)
+
+    def _should_ignore_ptt_key(self, event) -> bool:
+        """Focus/modal/modifier guard so 'V' never hijacks typing or paste shortcuts."""
+        if not self.isActiveWindow():
+            return True
+        if QApplication.activeModalWidget() is not None:
+            return True
+        mods = event.modifiers()
+        if mods & (
+            Qt.KeyboardModifier.ControlModifier
+            | Qt.KeyboardModifier.AltModifier
+            | Qt.KeyboardModifier.MetaModifier
+        ):
+            return True
+        if _is_text_input_widget(QApplication.focusWidget()):
+            return True
+        return False
+
+    def eventFilter(self, obj, event) -> bool:
+        etype = event.type()
+        if etype in (QEvent.Type.ApplicationDeactivate, QEvent.Type.WindowDeactivate):
+            if self._ptt_active and (etype == QEvent.Type.ApplicationDeactivate or obj is self):
+                self._force_end_ptt()
+            return False
+
+        if etype == QEvent.Type.KeyPress and event.key() == Qt.Key.Key_V:
+            if event.isAutoRepeat():
+                return self._ptt_active
+            if self._should_ignore_ptt_key(event):
+                return False
+            self._begin_ptt(source="key")
+            return True
+
+        if etype == QEvent.Type.KeyRelease and event.key() == Qt.Key.Key_V:
+            if event.isAutoRepeat():
+                return self._ptt_active
+            if self._ptt_active:
+                self._end_ptt(source="key")
+                return True
+            return False
+
+        return super().eventFilter(obj, event)
 
     def _show_camera_frame(self, img_bytes: bytes) -> None:
         self._cam_preview.show_frame(img_bytes)
@@ -2220,7 +2372,7 @@ class MainWindow(QMainWindow):
 
         cmd_card.body_layout.addLayout(self._build_input_row())
 
-        # Transport row: MIC ACTIVE / Mute toggle | V PTT placeholder (Step 2) | INTERRUPT
+        # Transport row: MIC ACTIVE / Mute toggle | V · PTT (hold-to-talk) | INTERRUPT
         transport = QHBoxLayout()
         transport.setSpacing(6)
 
@@ -2233,12 +2385,13 @@ class MainWindow(QMainWindow):
         self._style_mute_btn()
         transport.addWidget(self._mute_btn, stretch=4)
 
-        self._ptt_btn = QPushButton("V · PTT")
+        self._ptt_btn = _PTTButton("V · PTT")
         self._ptt_btn.setFixedHeight(32)
         self._ptt_btn.setFont(mono_font(8, bold=True))
-        self._ptt_btn.setEnabled(False)
-        self._ptt_btn.setToolTip("Push-to-Talk [V] — planned for Step 2 (not wired yet)")
-        self._ptt_btn.setStyleSheet(build_button_stylesheet(_ACTIVE_THEME, "ptt", radius=5, padding="0 6px"))
+        self._ptt_btn.setEnabled(True)
+        self._ptt_btn.set_ptt_active(False, _ACTIVE_THEME)
+        self._ptt_btn.ptt_pressed.connect(lambda: self._begin_ptt(source="button"))
+        self._ptt_btn.ptt_released.connect(lambda: self._end_ptt(source="button"))
         transport.addWidget(self._ptt_btn, stretch=2)
 
         self._interrupt_btn = QPushButton("✋ INTERRUPT")
@@ -2492,7 +2645,7 @@ class MainWindow(QMainWindow):
         self._util_brief_btn = _ubtn("☀ Brief", "Toggle Morning Briefing", self._toggle_brief)
         self._util_autostart_btn = _ubtn("⟳ Auto", "Toggle OS Auto-Start", self._toggle_autostart)
         _ubtn("⊞ Shortcut", "Create Desktop Shortcut", self._create_desktop_shortcut)
-        _ubtn("🎙 Wake", "Hey VISION wake word — planned for Step 3", enabled=False)
+        self._util_wake_btn = _ubtn("🎙 Wake: OFF", "Toggle 'Hey VISION' / 'Hi VISION' wake word", self._toggle_wake, enabled=True)
         _ubtn("⛶", "Toggle Fullscreen [F11]", self._toggle_fullscreen)
         _ubtn("—", "Minimize Window", self.showMinimized)
 
@@ -2564,95 +2717,39 @@ class MainWindow(QMainWindow):
         self._remote_overlay = ov
         self._log.append_log(f"SYS: Remote key generated — manual: {manual or url}")
 
-    # ── Auto-start helpers (preserved unchanged) ──────────────────────────────────
+    # ── Auto-start helpers (routed through core/autostart.py) ───────────────────
 
     def _check_autostart(self) -> bool:
         try:
-            if _OS == "Windows":
-                import winreg
+            from core.autostart import is_autostart_enabled
 
-                key = winreg.OpenKey(
-                    winreg.HKEY_CURRENT_USER,
-                    r"Software\Microsoft\Windows\CurrentVersion\Run",
-                    0,
-                    winreg.KEY_READ,
-                )
-                try:
-                    winreg.QueryValueEx(key, "VISION_AI")
-                    return True
-                except FileNotFoundError:
-                    return False
-                finally:
-                    winreg.CloseKey(key)
-            if _OS == "Darwin":
-                return (
-                    Path.home() / "Library" / "LaunchAgents" / "com.VISION.assistant.plist"
-                ).exists()
-            return (Path.home() / ".config" / "autostart" / "VISION.desktop").exists()
+            return is_autostart_enabled()
         except Exception:
             return False
 
     def _toggle_autostart(self) -> None:
-        currently_on = self._check_autostart()
-        try:
-            script = str(Path(__file__).resolve().parent / "main.py")
-            if _OS == "Windows":
-                import winreg
+        from core.autostart import disable_autostart, enable_autostart, is_autostart_enabled
 
-                reg = winreg.OpenKey(
-                    winreg.HKEY_CURRENT_USER,
-                    r"Software\Microsoft\Windows\CurrentVersion\Run",
-                    0,
-                    winreg.KEY_ALL_ACCESS,
-                )
-                if currently_on:
-                    winreg.DeleteValue(reg, "VISION_AI")
-                else:
-                    pythonw = Path(sys.executable).parent / "pythonw.exe"
-                    exe = str(pythonw if pythonw.exists() else sys.executable)
-                    winreg.SetValueEx(reg, "VISION_AI", 0, winreg.REG_SZ, f'"{exe}" "{script}"')
-                winreg.CloseKey(reg)
-            elif _OS == "Darwin":
-                plist_dir = Path.home() / "Library" / "LaunchAgents"
-                plist_dir.mkdir(parents=True, exist_ok=True)
-                plist = plist_dir / "com.VISION.assistant.plist"
-                if currently_on:
-                    plist.unlink(missing_ok=True)
-                else:
-                    plist.write_text(
-                        '<?xml version="1.0" encoding="UTF-8"?>\n'
-                        '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" '
-                        '"http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n'
-                        '<plist version="1.0"><dict>\n'
-                        '  <key>Label</key><string>com.VISION.assistant</string>\n'
-                        '  <key>ProgramArguments</key><array>\n'
-                        f'    <string>{sys.executable}</string>\n'
-                        f'    <string>{script}</string>\n'
-                        '  </array>\n'
-                        '  <key>RunAtLoad</key><true/>\n'
-                        '</dict></plist>\n'
-                    )
+        currently_on = is_autostart_enabled()
+        try:
+            if currently_on:
+                ok, msg = disable_autostart()
             else:
-                desk_dir = Path.home() / ".config" / "autostart"
-                desk_dir.mkdir(parents=True, exist_ok=True)
-                desk = desk_dir / "VISION.desktop"
-                if currently_on:
-                    desk.unlink(missing_ok=True)
-                else:
-                    desk.write_text(
-                        "[Desktop Entry]\n"
-                        f"Name={self._assistant_name}\n"
-                        f"Exec={sys.executable} {script}\n"
-                        "Type=Application\nTerminal=false\n"
-                        "X-GNOME-Autostart-enabled=true\n"
-                    )
-            enabled = not currently_on
+                ok, msg = enable_autostart(assistant_name=self._assistant_name)
+            enabled = is_autostart_enabled()
             self._update_autostart_btn(enabled)
-            self._log.append_log(f"SYS: Auto-start {'enabled' if enabled else 'disabled'}.")
+            self._log.append_log(f"SYS: {msg}" if ok else f"ERR: {msg}")
         except Exception as e:
             self._log.append_log(f"ERR: Auto-start failed — {e}")
 
     def _update_autostart_btn(self, enabled: bool) -> None:
+        tip = "Toggle Login Auto-Start"
+        try:
+            from core.autostart import get_autostart_status
+
+            tip = get_autostart_status().get("message") or tip
+        except Exception:
+            pass
         if hasattr(self, "_autostart_btn"):
             if enabled:
                 self._autostart_btn.setText("⟳  AUTO-START: ON")
@@ -2664,6 +2761,7 @@ class MainWindow(QMainWindow):
                 self._autostart_btn.setStyleSheet(
                     build_button_stylesheet(_ACTIVE_THEME, "ghost", radius=4, align="left", padding="0 8px")
                 )
+            self._autostart_btn.setToolTip(tip)
         if hasattr(self, "_util_autostart_btn"):
             self._util_autostart_btn.setText("⟳ Auto: ON" if enabled else "⟳ Auto: OFF")
             self._util_autostart_btn.setStyleSheet(
@@ -2674,6 +2772,7 @@ class MainWindow(QMainWindow):
                     padding="0 7px",
                 )
             )
+            self._util_autostart_btn.setToolTip(tip)
 
     def _toggle_brief(self) -> None:
         from memory.config_manager import get_brief_enabled, save_brief_enabled
@@ -2704,6 +2803,48 @@ class MainWindow(QMainWindow):
                     padding="0 7px",
                 )
             )
+
+    def _toggle_wake(self) -> None:
+        from memory.config_manager import save_wake_enabled
+
+        new_val = not self._wake_enabled
+        self._wake_enabled = new_val
+        save_wake_enabled(new_val)
+        self._update_wake_btn(new_val)
+        self._log.append_log(f"SYS: [WAKE] WAKE_ENABLED={new_val}")
+        if self.on_wake_toggle:
+            try:
+                self.on_wake_toggle(new_val)
+            except Exception:
+                pass
+
+    def _update_wake_btn(self, enabled: bool) -> None:
+        if hasattr(self, "_util_wake_btn"):
+            self._util_wake_btn.setText("🎙 Wake: ON" if enabled else "🎙 Wake: OFF")
+            self._util_wake_btn.setStyleSheet(
+                build_button_stylesheet(
+                    _ACTIVE_THEME,
+                    "success" if enabled else "utility",
+                    radius=4,
+                    padding="0 7px",
+                )
+            )
+
+    def trigger_wake_flash(self) -> None:
+        """Thread-safe: pulse [ WAKE ] HUD feedback without overriding PTT or MUTED."""
+        self._wake_flash_sig.emit()
+
+    def _on_wake_flash_ui(self) -> None:
+        if self._ptt_active or self._muted:
+            return
+        self._apply_state("WAKE")
+        self._wake_flash_tmr.start(1100)
+
+    def _on_wake_flash_timeout(self) -> None:
+        if self._ptt_active or self._muted:
+            return
+        if (self._raw_state or "").strip().upper() == "WAKE":
+            self._apply_state("LISTENING")
 
     # ── Customization ─────────────────────────────────────────────────────────────
 
@@ -2805,6 +2946,76 @@ class MainWindow(QMainWindow):
         if self.on_interrupt:
             self.on_interrupt()
 
+    def _on_ptt_sig(self, active: bool) -> None:
+        if active:
+            self._begin_ptt(source="signal")
+        else:
+            self._end_ptt(force=True)
+
+    def _begin_ptt(self, source: str = "key") -> bool:
+        was_speaking = (self._raw_state.strip().upper() == "SPEAKING") or self.hud.speaking
+        started = self._ptt.start(
+            current_muted=self._muted,
+            current_state=self._raw_state,
+            source=source,
+            is_speaking=was_speaking,
+        )
+        if not started:
+            return False
+
+        self._ptt_active = True
+        # Open mic capture temporarily while holding PTT.
+        if self._muted:
+            self._muted = False
+            self.hud.muted = False
+            self._style_mute_btn()
+        if hasattr(self, "_ptt_btn"):
+            self._ptt_btn.set_ptt_active(True, _ACTIVE_THEME)
+        self._apply_state("PTT")
+        self._log.append_log(
+            "SYS: PTT barge-in — listening..." if was_speaking else "SYS: PTT active — listening..."
+        )
+        return True
+
+    def _on_ptt_tail_ui(self, snap: dict) -> None:
+        if hasattr(self, "_ptt_btn"):
+            self._ptt_btn.set_ptt_active(True, _ACTIVE_THEME, tailing=True)
+        self._log.append_log("SYS: [PTT] PTT_TAIL — finalizing audio...")
+
+    def _on_ptt_complete_ui(self, prior_muted, prior_state: str) -> None:
+        self._ptt_active = False
+        if hasattr(self, "_ptt_btn"):
+            self._ptt_btn.set_ptt_active(False, _ACTIVE_THEME, tailing=False)
+
+        restored_muted = bool(prior_muted) if prior_muted is not None else self._muted
+        if restored_muted != self._muted:
+            self._muted = restored_muted
+            self.hud.muted = self._muted
+            self._style_mute_btn()
+
+        if self._muted:
+            next_state = "MUTED"
+        elif prior_state in ("STANDBY", "SLEEPING", "IDLE", "INITIALISING"):
+            next_state = "STANDBY"
+        else:
+            next_state = "LISTENING"
+        self._apply_state(next_state)
+        self._log.append_log(f"SYS: [PTT] PTT_END muted={self._muted}")
+
+    def _end_ptt(self, source: str | None = None, force: bool = False) -> bool:
+        transitioned, prior_muted, prior_state = self._ptt.stop(source=source, force=force)
+        if not transitioned:
+            return False
+        # When tail grace is active, prior_muted is None and _on_ptt_complete_ui
+        # runs once the tail timer expires. When force=True or tail=0, finalize now.
+        if prior_muted is not None or force:
+            self._on_ptt_complete_ui(prior_muted, prior_state)
+        return True
+
+    def _force_end_ptt(self) -> None:
+        if self._ptt_active or self._ptt.active:
+            self._end_ptt(force=True)
+
     def _set_muted(self, muted: bool) -> None:
         if muted == self._muted:
             return
@@ -2839,8 +3050,12 @@ class MainWindow(QMainWindow):
             threading.Thread(target=self.on_text_command, args=(txt,), daemon=True).start()
 
     def _apply_state(self, state: str) -> None:
+        norm = (state or "").strip().upper()
+        # Keep [ PTT ] locked visually while the user is holding PTT.
+        if self._ptt_active and norm != "PTT":
+            return
         self._raw_state = state
-        speaking = state.strip().upper() == "SPEAKING"
+        speaking = norm == "SPEAKING"
         self.hud.set_state(state, muted=self._muted, speaking=speaking)
         self._waveform_bar.set_state(state, muted=self._muted, speaking=speaking)
 
@@ -2884,7 +3099,11 @@ class MainWindow(QMainWindow):
             )
             util_css = build_button_stylesheet(theme, "utility", radius=4, padding="0 7px")
             for btn in bar.findChildren(QPushButton):
-                if btn not in (getattr(self, "_util_brief_btn", None), getattr(self, "_util_autostart_btn", None)):
+                if btn not in (
+                    getattr(self, "_util_brief_btn", None),
+                    getattr(self, "_util_autostart_btn", None),
+                    getattr(self, "_util_wake_btn", None),
+                ):
                     btn.setStyleSheet(util_css)
         if hasattr(self, "_drawer_btn"):
             self._drawer_btn.setStyleSheet(build_button_stylesheet(theme, "utility", radius=6, padding="0"))
@@ -2903,7 +3122,7 @@ class MainWindow(QMainWindow):
         if hasattr(self, "_interrupt_btn"):
             self._interrupt_btn.setStyleSheet(build_button_stylesheet(theme, "danger", radius=5, padding="0 6px"))
         if hasattr(self, "_ptt_btn"):
-            self._ptt_btn.setStyleSheet(build_button_stylesheet(theme, "ptt", radius=5, padding="0 6px"))
+            self._ptt_btn.set_ptt_active(self._ptt_active, theme)
         if hasattr(self, "_mute_btn"):
             self._style_mute_btn()
         if hasattr(self, "_content_panel"):
@@ -2923,6 +3142,8 @@ class MainWindow(QMainWindow):
             self._update_brief_btn(_gbe())
         except Exception:
             pass
+        if hasattr(self, "_wake_enabled"):
+            self._update_wake_btn(self._wake_enabled)
 
     def _on_setup_done(self, key: str, os_name: str) -> None:
         os.makedirs(CONFIG_DIR, exist_ok=True)
@@ -3000,6 +3221,66 @@ class VISIONUI:
     @on_interrupt.setter
     def on_interrupt(self, cb) -> None:
         self._win.on_interrupt = cb
+
+    @property
+    def on_ptt_start(self):
+        return self._win.on_ptt_start
+
+    @on_ptt_start.setter
+    def on_ptt_start(self, cb) -> None:
+        self._win.on_ptt_start = cb
+
+    @property
+    def on_ptt_tail(self):
+        return self._win.on_ptt_tail
+
+    @on_ptt_tail.setter
+    def on_ptt_tail(self, cb) -> None:
+        self._win.on_ptt_tail = cb
+
+    @property
+    def on_ptt_finalize(self):
+        return self._win.on_ptt_finalize
+
+    @on_ptt_finalize.setter
+    def on_ptt_finalize(self, cb) -> None:
+        self._win.on_ptt_finalize = cb
+
+    @property
+    def on_ptt_end(self):
+        return self._win.on_ptt_end
+
+    @on_ptt_end.setter
+    def on_ptt_end(self, cb) -> None:
+        self._win.on_ptt_end = cb
+
+    @property
+    def on_wake_suppress(self):
+        return self._win.on_wake_suppress
+
+    @on_wake_suppress.setter
+    def on_wake_suppress(self, cb) -> None:
+        self._win.on_wake_suppress = cb
+
+    @property
+    def ptt_active(self) -> bool:
+        return self._win._ptt_active
+
+    @property
+    def on_wake_toggle(self):
+        return self._win.on_wake_toggle
+
+    @on_wake_toggle.setter
+    def on_wake_toggle(self, cb) -> None:
+        self._win.on_wake_toggle = cb
+
+    @property
+    def wake_enabled(self) -> bool:
+        return self._win._wake_enabled
+
+    def trigger_wake_flash(self) -> None:
+        """Thread-safe: show subtle [ WAKE ] HUD pulse (never overrides active PTT)."""
+        self._win.trigger_wake_flash()
 
     @property
     def get_plugins(self):

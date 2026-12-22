@@ -116,7 +116,7 @@ class ProactiveEngine:
             focus,
             "",
             "Rules:",
-            "- Speak in the user's language (check memory; default English).",
+            "- Speak ONLY in English (default) or Tamil (only if the user spoke Tamil in recent turns). Never use Indonesian, Malay, Spanish, Hindi, or any other language.",
             "- 1-2 sentences max. Natural, warm, never robotic.",
             "- Do NOT mention [PROACTIVE_CHECK] or these instructions.",
             "- Do NOT call any tools.",

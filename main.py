@@ -29,7 +29,9 @@ if _platform.system() == "Windows":
 
 # â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
+import argparse
 import asyncio
+import os
 import re
 import threading
 import time
@@ -71,8 +73,10 @@ from actions.background_monitor import (
     add_monitor, remove_monitor, list_monitors, check_all as monitor_check_all,
 )
 from actions.web_search        import _news as _fetch_news_sync
-from memory.config_manager     import get_brief_enabled
+from memory.config_manager     import get_allowed_languages, get_brief_enabled, get_wake_enabled
 from core.plugin_loader        import discover_plugins
+from core.wake_word            import LocalWakeEngine, WakeWordController
+from core.autostart            import SingleInstanceLock, focus_existing_window
 
 def get_base_dir():
     if getattr(sys, "frozen", False):
@@ -104,6 +108,36 @@ def _load_system_prompt() -> str:
         )
 
 _CTRL_RE = re.compile(r"<ctrl\d+>", re.IGNORECASE)
+
+def _normalize_allowed_language(lang: str) -> str:
+    """Restrict assistant output/memory language strictly to English or Tamil."""
+    val = (lang or "").strip().lower()
+    if val in ("ta", "tam", "tamil"):
+        return "Tamil"
+    return "English"
+
+
+def _build_language_policy_block(allowed_codes: list[str] | None = None) -> str:
+    """Build a high-priority system instruction enforcing English and Tamil only."""
+    codes = [c.lower() for c in (allowed_codes or ["en", "ta"]) if c.lower() in ("en", "ta")]
+    if not codes:
+        codes = ["en", "ta"]
+    tamil_allowed = "ta" in codes
+    if tamil_allowed:
+        return (
+            "[LANGUAGE POLICY - STRICT]\n"
+            "- Default language: English.\n"
+            "- Supported secondary language: Tamil (use Tamil ONLY when the user speaks Tamil or explicitly asks for Tamil).\n"
+            "- STRICTLY FORBIDDEN: Never respond in Indonesian, Malay, Spanish, Hindi, Turkish, or any other language, "
+            "even if greetings, background noise, or partial transcripts look ambiguous.\n"
+            "- If audio or a greeting is unclear, respond briefly in English (or Tamil only if the user's prior turn was Tamil).\n\n"
+        )
+    return (
+        "[LANGUAGE POLICY - STRICT]\n"
+        "- Respond ONLY in English.\n"
+        "- STRICTLY FORBIDDEN: Never respond in Indonesian, Malay, Spanish, Hindi, Turkish, or any other language.\n\n"
+    )
+
 
 def _clean_transcript(text: str) -> str:    
     text = _CTRL_RE.sub("", text)
@@ -578,9 +612,32 @@ class VISIONLive:
         self._vision_last_time     = 0.0     # monotonic time of last screen_process call (cooldown guard)
         self._vision_busy          = False   # True while a vision capture/inject cycle is in flight
         self._interrupted          = False   # True while draining audio after user interrupt
+        self._ptt_active           = False   # True while hold-to-talk PTT or tail drain is active
+        self._wake_word_suppressed = False   # Step 3 hook: pause wake word during PTT
+        self._ptt_frames           = 0
+        self._ptt_bytes            = 0
+        self._ptt_rms_sum          = 0.0
+        self._ptt_rms_max          = 0.0
+        self._ptt_last_log_t       = 0.0
         self.ui.on_text_command   = self._on_text_command
         self.ui.on_remote_clicked = self._make_remote_key
         self.ui.on_interrupt      = self.interrupt
+        self.ui.on_ptt_start      = self._on_ptt_start
+        self.ui.on_ptt_tail       = self._on_ptt_tail
+        self.ui.on_ptt_finalize   = self._on_ptt_finalize
+        self.ui.on_ptt_end        = self._on_ptt_end
+        self.ui.on_wake_suppress  = self._on_wake_suppress
+        self.ui.on_wake_toggle    = self._on_wake_toggle
+        self._wake = WakeWordController(
+            enabled=get_wake_enabled(),
+            post_speech_cooldown_s=1.5,
+            trigger_cooldown_s=2.0,
+            command_window_s=7.0,
+            on_wake_detected=self._on_wake_detected,
+            on_window_timeout=self._on_wake_window_timeout,
+            on_log=self._on_wake_log,
+        )
+        self._local_wake = LocalWakeEngine(self._wake)
         self._turn_done_event: asyncio.Event | None = None
         self._dashboard     = None
         self._briefing_sent    = False          # morning briefing fires once per process
@@ -653,6 +710,8 @@ class VISIONLive:
     def set_speaking(self, value: bool):
         with self._speaking_lock:
             self._is_speaking = value
+        if hasattr(self, "_wake"):
+            self._wake.set_speaking(value)
         if value:
             self.ui.set_state("SPEAKING")
         elif not self.ui.muted:
@@ -676,6 +735,108 @@ class VISIONLive:
         if self._turn_done_event:
             self._turn_done_event.clear()
         self.ui.write_log("SYS: Interrupted â€” listening...")
+
+    def _on_wake_suppress(self, suppressed: bool) -> None:
+        """Step 3 hook: temporarily suppress wake-word re-triggers while PTT is active."""
+        self._wake_word_suppressed = bool(suppressed)
+        self._wake.set_suppressed(suppressed)
+
+    def _on_wake_log(self, msg: str) -> None:
+        print(msg)
+        self.ui.write_log(f"SYS: {msg}")
+
+    def _on_wake_toggle(self, enabled: bool) -> None:
+        self._wake.set_enabled(enabled)
+        if not self.ui.muted and not self._is_speaking and not self._ptt_active:
+            self.ui.set_state("LISTENING")
+
+    def _on_wake_detected(self, trailing_text: str, source: str) -> None:
+        self.ui.trigger_wake_flash()
+        if source == "local" and self._loop and self.session:
+            prompt = (
+                trailing_text
+                if trailing_text
+                else (
+                    "The user just said the wake word 'Hey VISION'. "
+                    "Acknowledge briefly in 1 short sentence in English "
+                    "(or Tamil only if the prior turn was Tamil)."
+                )
+            )
+            try:
+                asyncio.run_coroutine_threadsafe(
+                    self.session.send_client_content(
+                        turns={"parts": [{"text": prompt}]},
+                        turn_complete=True,
+                    ),
+                    self._loop,
+                )
+            except Exception as exc:
+                print(f"[WAKE] ERROR failed to dispatch wake turn: {exc}")
+
+    def _on_wake_window_timeout(self) -> None:
+        if not self.ui.muted and not self._is_speaking and not self._ptt_active:
+            if self._local_wake.available:
+                self.ui.set_state("STANDBY")
+            else:
+                self.ui.set_state("LISTENING")
+
+    def _on_ptt_start(self) -> None:
+        """Called when V or the V · PTT button is pressed: barge-in and open PC mic."""
+        self._ptt_active = True
+        self._ptt_frames = 0
+        self._ptt_bytes = 0
+        self._ptt_rms_sum = 0.0
+        self._ptt_rms_max = 0.0
+        self._ptt_last_log_t = time.monotonic()
+        print("[PTT] PTT_START")
+        with self._speaking_lock:
+            speaking = self._is_speaking
+        has_queued = bool(self.audio_in_queue and not self.audio_in_queue.empty())
+        if speaking or has_queued:
+            self.interrupt()
+
+    def _on_ptt_tail(self, snap: dict) -> None:
+        """Called when PTT enters release tail window; keep capturing final syllables."""
+        ms = snap.get("release_tail_ms", 0)
+        frames = snap.get("frames_captured", self._ptt_frames)
+        print(f"[PTT] PTT_TAIL draining={ms}ms frames={frames}")
+
+    def _on_ptt_finalize(self, snap: dict) -> None:
+        """Flush/commit buffered PTT audio turn and clear stale interrupt gating."""
+        self._interrupted = False
+        frames = int(self._ptt_frames or snap.get("frames_captured", 0))
+        nbytes = int(self._ptt_bytes or snap.get("bytes_queued", 0))
+        rms_avg = (self._ptt_rms_sum / frames) if frames > 0 else 0.0
+        rms_max = self._ptt_rms_max
+        src = snap.get("last_source") or "unknown"
+        msg = f"[PTT] PTT_FINALIZE source={src} frames={frames} bytes={nbytes} rms_avg={rms_avg:.1f} rms_max={rms_max:.1f}"
+        print(msg)
+        self.ui.write_log(f"SYS: {msg}")
+        if frames == 0:
+            warn = "[PTT] WARNING frames_captured=0 (check mic device/stream)"
+            print(warn)
+            self.ui.write_log(f"SYS: {warn}")
+            return
+
+        loop = getattr(self, "_loop", None)
+        q = self.out_queue
+        if loop and self.session and q:
+            try:
+                loop.call_soon_threadsafe(self._enqueue_audio_stream_end, q)
+            except Exception as exc:
+                print(f"[PTT] ERROR audio_stream_end enqueue failed: {exc}")
+
+    @staticmethod
+    def _enqueue_audio_stream_end(q: asyncio.Queue) -> None:
+        try:
+            q.put_nowait({"__audio_stream_end__": True})
+        except asyncio.QueueFull:
+            pass
+
+    def _on_ptt_end(self) -> None:
+        """Called after tail drain completes: close PTT audio gate cleanly."""
+        self._ptt_active = False
+        print(f"[PTT] PTT_END muted={self.ui.muted}")
 
     def speak(self, text: str):
         if not self._loop or not self.session:
@@ -717,11 +878,14 @@ class VISIONLive:
             f"Use this to calculate exact times for reminders.\n\n"
         )
 
-        # Identity injection â€” overrides any hardcoded name in prompt.txt
-        _addr = (f"ADDRESS: Always call the user '{_user_name}'."
-                 if _user_name
-                 else "ADDRESS: When speaking Turkish â†’ always say \"efendim\". "
-                      "When speaking English â†’ say \"sir\". Never mix languages.")
+        # Identity & strict language policy injection
+        _allowed = get_allowed_languages()
+        lang_ctx = _build_language_policy_block(_allowed)
+        _addr = (
+            f"ADDRESS: Always call the user '{_user_name}'."
+            if _user_name
+            else 'ADDRESS: Call the user "sir" in English (or respond politely in Tamil only when the user speaks Tamil).'
+        )
         identity_ctx = (
             f"[IDENTITY]\n"
             f"Your name is {self._asst_name}. "
@@ -729,7 +893,7 @@ class VISIONLive:
             f"{_addr}\n\n"
         )
 
-        parts = [time_ctx, identity_ctx]
+        parts = [time_ctx, lang_ctx, identity_ctx]
         if mem_str:
             parts.append(mem_str)
         parts.append(sys_prompt)
@@ -773,6 +937,8 @@ class VISIONLive:
             category = args.get("category", "notes")
             key      = args.get("key", "")
             value    = args.get("value", "")
+            if category == "identity" and key == "language":
+                value = _normalize_allowed_language(value)
             if key and value:
                 update_memory({category: {key: {"value": value}}})
                 print(f"[Memory] ðŸ’¾ save_memory: {category}/{key} = {value}")
@@ -957,21 +1123,73 @@ class VISIONLive:
     async def _send_realtime(self):
         while True:
             msg = await self.out_queue.get()
+            if isinstance(msg, dict) and msg.get("__audio_stream_end__"):
+                try:
+                    await self.session.send_realtime_input(audio_stream_end=True)
+                    print("[PTT] PTT_FINALIZE audio_stream_end=True sent")
+                except Exception as exc:
+                    print(f"[PTT] ERROR audio_stream_end failed: {exc}")
+                continue
             await self.session.send_realtime_input(media=msg)
 
     async def _listen_audio(self):
-        print("[VISION] ðŸŽ¤ Mic started")
+        print("[MIC] Mic capture starting...")
+        try:
+            in_dev = sd.query_devices(kind="input")
+            dev_idx = in_dev.get("index", "?")
+            dev_name = in_dev.get("name", "unknown")
+            print(f"[MIC] Input device #{dev_idx}: {dev_name} (rate={SEND_SAMPLE_RATE}, ch={CHANNELS})")
+            if not dev_name or dev_name == "unknown":
+                print("[MIC] WARNING Default input device name is empty/unknown")
+        except Exception as exc:
+            print(f"[MIC] WARNING Could not query default input device: {exc}")
+
         loop = asyncio.get_event_loop()
+        ptt_ctrl = getattr(getattr(self.ui, "_win", None), "_ptt", None)
 
         def callback(indata, frames, time_info, status):
+            if status:
+                print(f"[MIC] status={status}")
             with self._speaking_lock:
-                VISION_speaking = self._is_speaking
-            if not VISION_speaking and not self.ui.muted and not self._phone_active:
+                is_speaking = self._is_speaking
+            if not is_speaking and not self._phone_active and (self._ptt_active or not self.ui.muted):
                 data = indata.tobytes()
-                loop.call_soon_threadsafe(
-                    self.out_queue.put_nowait,
-                    {"data": data, "mime_type": "audio/pcm"}
+                if self._wake.enabled and self._local_wake.available and not self._wake.suppressed:
+                    self._local_wake.feed_audio(data)
+                if self._ptt_active:
+                    try:
+                        import numpy as _np
+                        arr = _np.asarray(indata, dtype=_np.float32)
+                        rms = float(_np.sqrt(_np.mean(arr * arr))) if arr.size else 0.0
+                    except Exception:
+                        rms = 0.0
+                    self._ptt_frames += 1
+                    self._ptt_bytes += len(data)
+                    self._ptt_rms_sum += rms
+                    if rms > self._ptt_rms_max:
+                        self._ptt_rms_max = rms
+                    if ptt_ctrl is not None:
+                        ptt_ctrl.record_frame(len(data))
+                    now_t = time.monotonic()
+                    if now_t - self._ptt_last_log_t >= 0.8:
+                        self._ptt_last_log_t = now_t
+                        print(f"[MIC] PTT frames={self._ptt_frames} bytes={self._ptt_bytes} rms={rms:.1f}")
+                # When local Vosk wake-word engine is active and Wake: ON, gate
+                # streaming audio to Gemini Live until PTT or an active wake window.
+                allow_live_send = (
+                    self._ptt_active
+                    or not (self._wake.enabled and self._local_wake.available)
+                    or self._wake.in_command_window
                 )
+                if allow_live_send:
+                    try:
+                        loop.call_soon_threadsafe(
+                            self._enqueue_audio_chunk,
+                            self.out_queue,
+                            {"data": data, "mime_type": "audio/pcm"},
+                        )
+                    except Exception:
+                        pass
 
         try:
             with sd.InputStream(
@@ -981,12 +1199,19 @@ class VISIONLive:
                 blocksize=CHUNK_SIZE,
                 callback=callback,
             ):
-                print("[VISION] ðŸŽ¤ Mic stream open")
+                print("[MIC] Mic stream open")
                 while True:
                     await asyncio.sleep(0.1)
         except Exception as e:
-            print(f"[VISION] âŒ Mic: {e}")
+            print(f"[MIC] ERROR Mic stream failed: {e}")
             raise
+
+    @staticmethod
+    def _enqueue_audio_chunk(q: asyncio.Queue, chunk: dict) -> None:
+        try:
+            q.put_nowait(chunk)
+        except asyncio.QueueFull:
+            pass
 
     async def _receive_audio(self):
         print("[VISION] ðŸ‘‚ Recv started")
@@ -1022,6 +1247,11 @@ class VISIONLive:
                             if txt:
                                 in_buf.append(txt)
                                 self._last_user_speech = time.monotonic()
+                                if self._wake.enabled:
+                                    if self._wake.in_command_window:
+                                        self._wake.note_user_activity()
+                                    elif not self._local_wake.available:
+                                        self._wake.process_transcript(txt, source="live")
 
                         if sc.turn_complete:
                             if self._turn_done_event:
@@ -1174,7 +1404,7 @@ class VISIONLive:
             e = identity.get(k, {})
             return (e.get("value", "") if isinstance(e, dict) else str(e)).strip()
 
-        lang = _val("language")
+        lang = _normalize_allowed_language(_val("language"))
         name = _val("name")
         time_str = datetime.now().strftime("%H:%M")
 
@@ -1187,7 +1417,7 @@ class VISIONLive:
             return
 
         # â”€â”€ Phase 1: instant greeting â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-        lang_clause = f" Respond in {lang}." if lang else ""
+        lang_clause = f" Respond strictly in {lang} (English or Tamil only; never Indonesian, Malay, or any other language)."
         name_clause = f" Address the user as {name}." if name else ""
 
         # Inject last session context if available â€” pop removes it so it's never repeated
@@ -1221,7 +1451,7 @@ class VISIONLive:
         # â”€â”€ Phase 2: fire as soon as Phase 1 audio is done â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
         async def _deliver_news():
             try:
-                lang_str = f" Respond in {lang}." if lang else ""
+                lang_str = f" Respond strictly in {lang} (English or Tamil only; never Indonesian, Malay, or any other language)."
 
                 # Wait for news fetch (already running) and Phase 1 turn-complete
                 # in parallel â€” whichever takes longer determines the wait time
@@ -1295,8 +1525,7 @@ class VISIONLive:
 
         memory = load_memory()
         lang_entry = memory.get("identity", {}).get("language", {})
-        lang = (lang_entry.get("value", "") if isinstance(lang_entry, dict) else str(lang_entry)).strip()
-        lang = lang or "English"
+        lang = _normalize_allowed_language(lang_entry.get("value", "") if isinstance(lang_entry, dict) else str(lang_entry))
 
         convo = "\n".join(log[-40:])   # cap at last 40 turns to stay within token budget
         prompt = (
@@ -1356,7 +1585,7 @@ class VISIONLive:
                         alerts = await asyncio.to_thread(monitor_check_all)
                         memory = load_memory()
                         lang_e = memory.get("identity", {}).get("language", {})
-                        lang   = (lang_e.get("value", "") if isinstance(lang_e, dict) else str(lang_e)).strip() or "English"
+                        lang   = _normalize_allowed_language(lang_e.get("value", "") if isinstance(lang_e, dict) else str(lang_e))
                         for alert in alerts:
                             msg = (
                                 f"{alert}\n\n"
@@ -1425,8 +1654,10 @@ class VISIONLive:
             except asyncio.TimeoutError:
                 # No audio for 1 s â†’ phone mic inactive, give PC mic back
                 self._phone_active = False
+                self._wake.set_phone_active(False)
                 continue
             self._phone_active = True   # phone is streaming â€” silence PC mic
+            self._wake.set_phone_active(True)
             with self._speaking_lock:
                 speaking = self._is_speaking
             if not speaking and not self.ui.muted:
@@ -1608,19 +1839,42 @@ class VISIONLive:
             print(f"[VISION] Reconnecting in {delay}s...")
             await asyncio.sleep(delay)
 
-def main():
-    ui = VISIONUI("face.png")
+def main(argv: list[str] | None = None):
+    parser = argparse.ArgumentParser(add_help=False)
+    parser.add_argument("--autostart", action="store_true", help="Launched automatically on login")
+    args, _ = parser.parse_known_args(argv)
 
-    def runner():
-        ui.wait_for_api_key()
-        VISION = VISIONLive(ui)
-        try:
-            asyncio.run(VISION.run())
-        except KeyboardInterrupt:
-            print("\nðŸ”´ Shutting down...")
+    try:
+        if BASE_DIR.is_dir():
+            os.chdir(BASE_DIR)
+    except Exception:
+        pass
 
-    threading.Thread(target=runner, daemon=True).start()
-    ui.root.mainloop()
+    instance_lock = SingleInstanceLock()
+    if not instance_lock.acquire():
+        pid_info = f" (pid={instance_lock.existing_pid})" if instance_lock.existing_pid else ""
+        print(f"[AUTOSTART] Another VISION instance is already running{pid_info}")
+        focus_existing_window("VISION")
+        return
+
+    try:
+        ui = VISIONUI("face.png")
+        if args.autostart:
+            print("[AUTOSTART] Launched via login auto-start")
+            ui.write_log("SYS: [AUTOSTART] Launched via login auto-start.")
+
+        def runner():
+            ui.wait_for_api_key()
+            VISION = VISIONLive(ui)
+            try:
+                asyncio.run(VISION.run())
+            except KeyboardInterrupt:
+                print("\n[VISION] Shutting down...")
+
+        threading.Thread(target=runner, daemon=True).start()
+        ui.root.mainloop()
+    finally:
+        instance_lock.release()
 
 if __name__ == "__main__":
     main()
