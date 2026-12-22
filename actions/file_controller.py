@@ -16,13 +16,38 @@ _SAFE_ROOTS: list[Path] = [
     Path.home(),
 ]
 
+
+def _get_screenshots() -> Path:
+    try:
+        from actions.screenshot import resolve_screenshot_dir
+
+        return resolve_screenshot_dir()
+    except Exception:
+        if _OS == "Windows":
+            cand = Path(r"C:\Users\YATHISH\OneDrive\Pictures\Screenshots")
+            if cand.exists() or Path(r"C:\Users\YATHISH").exists():
+                return cand
+        return Path.home() / "Pictures" / "Screenshots"
+
+
+def _get_safe_roots() -> list[Path]:
+    roots = list(_SAFE_ROOTS)
+    try:
+        roots.append(_get_screenshots())
+    except Exception:
+        pass
+    if _OS == "Windows":
+        roots.append(Path(r"C:\Users\YATHISH\OneDrive\Pictures\Screenshots"))
+    return roots
+
+
 def _is_safe_path(target: Path) -> bool:
-    """Verilen path _SAFE_ROOTS içinde mi? Değilse işlemi reddet."""
+    """Verilen path _get_safe_roots() içinde mi? Değilse işlemi reddet."""
     try:
         resolved = target.resolve()
         return any(
             resolved == root.resolve() or resolved.is_relative_to(root.resolve())
-            for root in _SAFE_ROOTS
+            for root in _get_safe_roots()
         )
     except Exception:
         return False
@@ -72,13 +97,15 @@ def _get_videos() -> Path:
 
 def _resolve_path(raw: str) -> Path:
     shortcuts: dict[str, Path] = {
-        "desktop":   _get_desktop(),
-        "downloads": _get_downloads(),
-        "documents": _get_documents(),
-        "pictures":  _get_pictures(),
-        "music":     _get_music(),
-        "videos":    _get_videos(),
-        "home":      Path.home(),
+        "desktop":     _get_desktop(),
+        "downloads":   _get_downloads(),
+        "documents":   _get_documents(),
+        "pictures":    _get_pictures(),
+        "screenshots": _get_screenshots(),
+        "screenshot":  _get_screenshots(),
+        "music":       _get_music(),
+        "videos":      _get_videos(),
+        "home":        Path.home(),
     }
     raw   = raw.strip().strip('"').strip("'")
     lower = raw.lower()
@@ -479,6 +506,34 @@ def get_file_info(path: str, name: str = "") -> str:
     except Exception as e:
         return f"Could not get file info: {e}"
 
+def open_folder(path: str = "screenshots") -> str:
+    """Open a safe folder or file in the OS file manager (Windows Explorer)."""
+    try:
+        import subprocess
+
+        target = _resolve_path(path)
+        if not _is_safe_path(target):
+            return f"Access denied: {target}"
+        if not target.exists():
+            if path.strip().lower() in ("screenshots", "screenshot"):
+                target.mkdir(parents=True, exist_ok=True)
+            else:
+                return f"Path not found: {target}"
+
+        if _OS == "Windows":
+            try:
+                os.startfile(str(target))  # type: ignore[attr-defined]
+            except Exception:
+                subprocess.Popen(["explorer.exe", str(target)])
+        elif _OS == "Darwin":
+            subprocess.Popen(["open", str(target)])
+        else:
+            subprocess.Popen(["xdg-open", str(target)])
+        return f"Opened: {target}"
+    except Exception as e:
+        return f"Could not open path: {e}"
+
+
 def file_controller(
     parameters: dict = None,
     response=None,
@@ -547,6 +602,10 @@ def file_controller(
 
         elif action == "info":
             return get_file_info(path, name=name)
+
+        elif action in ("open", "open_folder", "reveal"):
+            target_arg = str(Path(path) / name) if (name and path) else (path or "screenshots")
+            return open_folder(target_arg)
 
         else:
             return f"Unknown action: '{action}'"

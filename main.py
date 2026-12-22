@@ -58,6 +58,7 @@ from actions.send_message      import send_message
 from actions.reminder          import reminder
 from actions.computer_settings import computer_settings
 from actions.screen_processor  import _capture_camera, _capture_screen
+from actions.screenshot        import screenshot_action
 from actions.youtube_video     import youtube_video
 from actions.desktop           import desktop_control
 from actions.browser_control   import browser_control
@@ -117,6 +118,18 @@ def _normalize_allowed_language(lang: str) -> str:
     return "English"
 
 
+_NON_EN_TA_SCRIPT_RE = re.compile(
+    r"[\u0900-\u097F\u0980-\u09FF\u0A00-\u0A7F\u0A80-\u0AFF\u0B00-\u0B7F"
+    r"\u0C00-\u0C7F\u0C80-\u0CFF\u0D00-\u0D7F\u0600-\u06FF\u0400-\u04FF"
+    r"\u0E00-\u0E7F\u3040-\u30FF\u4E00-\u9FFF\uAC00-\uD7AF]"
+)
+
+
+def _has_disallowed_script(text: str) -> bool:
+    """Return True if text contains Hindi/Devanagari or other non-EN/TA scripts."""
+    return bool(_NON_EN_TA_SCRIPT_RE.search(text or ""))
+
+
 def _build_language_policy_block(allowed_codes: list[str] | None = None) -> str:
     """Build a high-priority system instruction enforcing English and Tamil only."""
     codes = [c.lower() for c in (allowed_codes or ["en", "ta"]) if c.lower() in ("en", "ta")]
@@ -130,6 +143,8 @@ def _build_language_policy_block(allowed_codes: list[str] | None = None) -> str:
             "- Supported secondary language: Tamil (use Tamil ONLY when the user speaks Tamil or explicitly asks for Tamil).\n"
             "- STRICTLY FORBIDDEN: Never respond in Indonesian, Malay, Spanish, Hindi, Turkish, or any other language, "
             "even if greetings, background noise, or partial transcripts look ambiguous.\n"
+            "- If an input transcript appears in Hindi (Devanagari) or another disallowed language due to noise, "
+            "NEVER mirror it; respond briefly in English (or Tamil only if the prior turn was Tamil).\n"
             "- If audio or a greeting is unclear, respond briefly in English (or Tamil only if the user's prior turn was Tamil).\n\n"
         )
     return (
@@ -281,17 +296,39 @@ TOOL_DECLARATIONS = [
     {
         "name": "computer_settings",
         "description": (
-            "Controls the computer: volume, brightness, window management, keyboard shortcuts, "
-            "typing text on screen, closing apps, fullscreen, dark mode, WiFi, restart, shutdown, "
-            "scrolling, tab management, zoom, screenshots, lock screen, refresh/reload page. "
-            "Use for ANY single computer control command."
+            "Controls the computer: exact/relative volume (set_volume 0-100, adjust_volume delta, "
+            "mute, unmute), exact/relative screen brightness (set_brightness 0-100, adjust_brightness delta), "
+            "system_audio_brightness_status, window management, keyboard shortcuts, typing text, "
+            "closing apps, fullscreen, dark mode, WiFi, restart, shutdown, scrolling, tabs, zoom, "
+            "lock screen, refresh/reload page. Supports English and Tamil voice commands."
         ),
         "parameters": {
             "type": "OBJECT",
             "properties": {
-                "action":      {"type": "STRING", "description": "The action to perform"},
-                "description": {"type": "STRING", "description": "Natural language description of what to do"},
-                "value":       {"type": "STRING", "description": "Optional value: volume level, text to type, etc."}
+                "action":      {"type": "STRING", "description": "Action name, e.g. set_volume | adjust_volume | mute | unmute | set_brightness | adjust_brightness | system_audio_brightness_status | screenshot | dark_mode | toggle_wifi"},
+                "description": {"type": "STRING", "description": "Natural language description in English or Tamil"},
+                "value":       {"type": "STRING", "description": "Optional value: volume/brightness level 0-100, signed delta like +15/-10, text to type, etc."}
+            },
+            "required": []
+        }
+    },
+    {
+        "name": "capture_screenshot",
+        "description": (
+            "Takes a timestamped PNG screenshot and saves it to the user's Screenshots folder "
+            "(fullscreen, specific monitor, or pixel region). Use this when the user asks to "
+            "take/save a screenshot rather than screen_process."
+        ),
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "mode":     {"type": "STRING",  "description": "fullscreen | monitor | region (default: fullscreen)"},
+                "monitor":  {"type": "INTEGER", "description": "1-based monitor index for monitor mode (or 0 for all monitors combined)"},
+                "x":        {"type": "INTEGER", "description": "Left X coordinate for region mode"},
+                "y":        {"type": "INTEGER", "description": "Top Y coordinate for region mode"},
+                "width":    {"type": "INTEGER", "description": "Width in pixels for region mode"},
+                "height":   {"type": "INTEGER", "description": "Height in pixels for region mode"},
+                "filename": {"type": "STRING",  "description": "Optional PNG filename"},
             },
             "required": []
         }
@@ -334,7 +371,7 @@ TOOL_DECLARATIONS = [
         "parameters": {
             "type": "OBJECT",
             "properties": {
-                "action":      {"type": "STRING", "description": "list | create_file | create_folder | delete | move | copy | rename | read | write | find | largest | disk_usage | organize_desktop | info"},
+                "action":      {"type": "STRING", "description": "list | open | open_folder | create_file | create_folder | delete | move | copy | rename | read | write | find | largest | disk_usage | organize_desktop | info"},
                 "path":        {"type": "STRING", "description": "File/folder path or shortcut: desktop, downloads, documents, home"},
                 "destination": {"type": "STRING", "description": "Destination path for move/copy"},
                 "new_name":    {"type": "STRING", "description": "New name for rename"},
@@ -1020,6 +1057,10 @@ class VISIONLive:
                 r = await loop.run_in_executor(None, lambda: computer_settings(parameters=args, response=None, player=self.ui))
                 result = r or "Done."
 
+            elif name == "capture_screenshot":
+                r = await loop.run_in_executor(None, lambda: screenshot_action(parameters=args, response=None, player=self.ui))
+                result = r or "Screenshot saved."
+
             elif name == "desktop_control":
                 r = await loop.run_in_executor(None, lambda: desktop_control(parameters=args, player=self.ui))
                 result = r or "Done."
@@ -1245,7 +1286,21 @@ class VISIONLive:
                         if sc.input_transcription and sc.input_transcription.text:
                             txt = _clean_transcript(sc.input_transcription.text)
                             if txt:
-                                in_buf.append(txt)
+                                if _has_disallowed_script(txt):
+                                    print(f"[LANG] Disallowed script detected in input transcript; re-anchoring to English.")
+                                    self.ui.write_log("SYS: [LANG] Ignored non-EN/TA script drift — staying in English/Tamil.")
+                                    if self.session:
+                                        try:
+                                            asyncio.create_task(
+                                                self.session.send_client_content(
+                                                    turns={"parts": [{"text": "[LANGUAGE POLICY] The previous mic transcript looked like Hindi or another unsupported language due to noise. Do NOT reply in Hindi or any language other than English (default) or Tamil. Ask briefly in English to repeat if unclear."}]},
+                                                    turn_complete=False,
+                                                )
+                                            )
+                                        except Exception:
+                                            pass
+                                else:
+                                    in_buf.append(txt)
                                 self._last_user_speech = time.monotonic()
                                 if self._wake.enabled:
                                     if self._wake.in_command_window:
