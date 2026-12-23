@@ -12,9 +12,15 @@
     "assistant_name": "VISION",
     "user_name": "User",
     "wake_word_enabled": false,
+    "dynamic_island_enabled": false,
+    "dynamic_island_mode": "medium",
+    "dynamic_island_pos": null,
+    "water_reminder_enabled": false,
     "allowed_languages": [
         "en",
         "ta"
     ],
+    "ui_theme": "neuron",
+    "ptt_global_hotkey": "right alt",
     "ui_color": "#00d4ff"
 }

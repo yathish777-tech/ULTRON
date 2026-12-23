@@ -108,6 +108,46 @@ def save_wake_enabled(enabled: bool) -> None:
     CONFIG_FILE.write_text(json.dumps(data, indent=4), encoding="utf-8")
 
 
+def get_dynamic_island_enabled() -> bool:
+    """Return persisted Dynamic Island visibility preference (default: False)."""
+    return bool(load_api_keys().get("dynamic_island_enabled", False))
+
+
+def save_dynamic_island_enabled(enabled: bool) -> None:
+    ensure_config_dir()
+    data: dict = {}
+    if CONFIG_FILE.exists():
+        try:
+            data = json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
+        except Exception:
+            data = {}
+    data["dynamic_island_enabled"] = bool(enabled)
+    CONFIG_FILE.write_text(json.dumps(data, indent=4), encoding="utf-8")
+
+
+def get_dynamic_island_pos() -> dict[str, int] | None:
+    """Return persisted {'x': int, 'y': int} Dynamic Island position, or None."""
+    raw = load_api_keys().get("dynamic_island_pos")
+    if isinstance(raw, dict) and "x" in raw and "y" in raw:
+        try:
+            return {"x": int(raw["x"]), "y": int(raw["y"])}
+        except Exception:
+            return None
+    return None
+
+
+def save_dynamic_island_pos(x: int, y: int) -> None:
+    ensure_config_dir()
+    data: dict = {}
+    if CONFIG_FILE.exists():
+        try:
+            data = json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
+        except Exception:
+            data = {}
+    data["dynamic_island_pos"] = {"x": int(x), "y": int(y)}
+    CONFIG_FILE.write_text(json.dumps(data, indent=4), encoding="utf-8")
+
+
 def get_allowed_languages() -> list[str]:
     """Return allowed assistant language codes, defaulting safely to ['en', 'ta']."""
     raw = load_api_keys().get("allowed_languages")
@@ -116,6 +156,99 @@ def get_allowed_languages() -> list[str]:
         if cleaned:
             return cleaned
     return ["en", "ta"]
+
+
+def get_ui_theme() -> str:
+    """Return persisted HUD theme preset name (default: 'neuron')."""
+    raw = load_api_keys().get("ui_theme")
+    if isinstance(raw, str) and raw.strip():
+        return raw.strip().lower().replace("_", "-")
+    return "neuron"
+
+
+def save_ui_theme(theme_name: str) -> None:
+    ensure_config_dir()
+    data: dict = {}
+    if CONFIG_FILE.exists():
+        try:
+            data = json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
+        except Exception:
+            data = {}
+    data["ui_theme"] = (theme_name or "neuron").strip().lower().replace("_", "-")
+    CONFIG_FILE.write_text(json.dumps(data, indent=4), encoding="utf-8")
+
+
+def get_ptt_global_hotkey() -> str:
+    """Return configured global PTT hotkey (default: 'f8')."""
+    raw = load_api_keys().get("ptt_global_hotkey")
+    if isinstance(raw, str) and raw.strip():
+        return raw.strip().lower()
+    return "f8"
+
+
+def save_ptt_global_hotkey(hotkey: str) -> None:
+    ensure_config_dir()
+    data: dict = {}
+    if CONFIG_FILE.exists():
+        try:
+            data = json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
+        except Exception:
+            data = {}
+    data["ptt_global_hotkey"] = (hotkey or "f8").strip().lower()
+    CONFIG_FILE.write_text(json.dumps(data, indent=4), encoding="utf-8")
+
+
+def get_dynamic_island_mode() -> str:
+    """Return persisted Dynamic Island size mode ('small' | 'medium' | 'large')."""
+    raw = str(load_api_keys().get("dynamic_island_mode", "medium")).strip().lower()
+    return raw if raw in ("small", "medium", "large") else "medium"
+
+
+def save_dynamic_island_mode(mode: str) -> None:
+    ensure_config_dir()
+    data: dict = {}
+    if CONFIG_FILE.exists():
+        try:
+            data = json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
+        except Exception:
+            data = {}
+    norm = (mode or "medium").strip().lower()
+    data["dynamic_island_mode"] = norm if norm in ("small", "medium", "large") else "medium"
+    CONFIG_FILE.write_text(json.dumps(data, indent=4), encoding="utf-8")
+
+
+def get_water_reminder_enabled() -> bool:
+    """Return persisted hourly water reminder toggle (default: False)."""
+    return bool(load_api_keys().get("water_reminder_enabled", False))
+
+
+def save_water_reminder_enabled(enabled: bool) -> None:
+    ensure_config_dir()
+    data: dict = {}
+    if CONFIG_FILE.exists():
+        try:
+            data = json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
+        except Exception:
+            data = {}
+    data["water_reminder_enabled"] = bool(enabled)
+    CONFIG_FILE.write_text(json.dumps(data, indent=4), encoding="utf-8")
+
+
+def get_reduced_motion() -> bool:
+    """Return persisted reduced-motion UI preference (default: False)."""
+    return bool(load_api_keys().get("reduced_motion", False))
+
+
+def save_reduced_motion(enabled: bool) -> None:
+    ensure_config_dir()
+    data: dict = {}
+    if CONFIG_FILE.exists():
+        try:
+            data = json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
+        except Exception:
+            data = {}
+    data["reduced_motion"] = bool(enabled)
+    CONFIG_FILE.write_text(json.dumps(data, indent=4), encoding="utf-8")
 
 
 def get_plugin_enabled(plugin_name: str) -> bool:

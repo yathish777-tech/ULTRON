@@ -176,6 +176,8 @@ class SystemMetricsCollector:
 
         self._disk_path = disk_path or (Path.home().anchor or "/")
         self._net_history: deque[float] = deque([0.0] * history_len, maxlen=history_len)
+        self._net_rx_history: deque[float] = deque([0.0] * 40, maxlen=40)
+        self._net_tx_history: deque[float] = deque([0.0] * 40, maxlen=40)
         self._lock = threading.Lock()
         self._last_net = self._safe_net_io()
         self._last_net_t = time.monotonic()
@@ -260,6 +262,8 @@ class SystemMetricsCollector:
             self.net_rx_kbps = float(rx_kbps)
             self.net_tx_kbps = float(tx_kbps)
             self._net_history.append(float(rx_kbps + tx_kbps))
+            self._net_rx_history.append(float(rx_kbps))
+            self._net_tx_history.append(float(tx_kbps))
             self.gpu = float(gpu)
             self.tmp = float(tmp)
             self.uptime_hm = (up_h, up_m)
@@ -341,6 +345,8 @@ class SystemMetricsCollector:
                 "net_rx_kbps": self.net_rx_kbps,
                 "net_tx_kbps": self.net_tx_kbps,
                 "net_history": list(self._net_history),
+                "net_rx_history": list(self._net_rx_history),
+                "net_tx_history": list(self._net_tx_history),
                 "gpu":         self.gpu,
                 "tmp":         self.tmp,
                 "uptime_hm":   self.uptime_hm,
@@ -407,19 +413,25 @@ class NeuronPanelCard(QFrame):
 
     def apply_theme(self, theme: dict[str, str]) -> None:
         self._theme = dict(theme)
-        self.setStyleSheet(build_panel_stylesheet(theme, object_name=self._card_obj, radius=8))
+        self.setStyleSheet(
+            f"QFrame#{self._card_obj}, QWidget#{self._card_obj} {{"
+            f"  background: qlineargradient(x1:0,y1:0,x2:0,y2:1, stop:0 {theme['PANEL2_SURFACE']}, stop:1 {theme['PANEL_SURFACE']});"
+            f"  border: 1px solid {theme['BORDER']};"
+            f"  border-radius: 12px;"
+            f"}}"
+        )
         self._dot_lbl.setStyleSheet(f"color: {theme['PRI']}; background: transparent; border: none;")
         self._title_lbl.setStyleSheet(
             f"color: {theme['TEXT_MED']}; background: transparent; border: none; letter-spacing: 1px;"
         )
         self._meta_lbl.setStyleSheet(
-            f"color: {theme['PRI_DIM']}; background: transparent; border: none;"
+            f"color: {theme['PRI']}; background: transparent; border: none;"
         )
         self._sep.setStyleSheet(f"background: {theme['BORDER']}; border: none;")
 
 
 class CircularGaugeWidget(QWidget):
-    """QPainter circular telemetry gauge for CPU, Memory, GPU, and Disk."""
+    """QPainter larger glass circular telemetry gauge with smooth gradient strokes."""
 
     def __init__(
         self,
@@ -435,8 +447,8 @@ class CircularGaugeWidget(QWidget):
         self._value = 0.0
         self._text = "0%"
         self._available = True
-        self.setMinimumSize(76, 76)
-        self.setFixedHeight(78)
+        self.setMinimumSize(88, 90)
+        self.setFixedHeight(92)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
 
     def apply_theme(self, theme: dict[str, str]) -> None:
@@ -463,22 +475,24 @@ class CircularGaugeWidget(QWidget):
             accent_override=accent_override,
         )
 
-        # Subtle inner surface card
-        p.setBrush(QBrush(qcol(pal["card"], 190)))
-        p.setPen(QPen(qcol(pal["border"], 200), 1))
-        p.drawRoundedRect(QRectF(1, 1, w - 2, h - 2), 6, 6)
+        # Glass inner card (10px radius)
+        card_g = QLinearGradient(0, 0, 0, h)
+        card_g.setColorAt(0.0, qcol(t["PANEL2"], 215))
+        card_g.setColorAt(1.0, qcol(t["PANEL"], 228))
+        p.setBrush(QBrush(card_g))
+        p.setPen(QPen(qcol(pal["border"], 190), 1))
+        p.drawRoundedRect(QRectF(1, 1, w - 2, h - 2), 10, 10)
 
-        dia = min(w - 18, h - 18)
+        dia = min(w - 20, h - 20)
         cx = w / 2.0
-        cy = (h / 2.0) - 2.0
+        cy = (h / 2.0) - 3.0
         r = dia / 2.0
         arc_rect = QRectF(cx - r, cy - r, dia, dia)
 
-        # 270-degree open-bottom gauge arc (225 deg -> -45 deg clockwise)
         start_deg = 225 * 16
         full_span = -270 * 16
 
-        track_pen = QPen(qcol(pal["track"]), 5.0)
+        track_pen = QPen(qcol(pal["track"]), 6.0)
         track_pen.setCapStyle(Qt.PenCapStyle.RoundCap)
         p.setPen(track_pen)
         p.setBrush(Qt.BrushStyle.NoBrush)
@@ -486,30 +500,31 @@ class CircularGaugeWidget(QWidget):
 
         if self._available and self._value > 0.5:
             span = int(full_span * (self._value / 100.0))
-            glow_pen = QPen(qcol(pal["arc"], 55), 8.5)
+            glow_pen = QPen(qcol(pal["arc"], 48), 10.0)
             glow_pen.setCapStyle(Qt.PenCapStyle.RoundCap)
             p.setPen(glow_pen)
             p.drawArc(arc_rect, start_deg, span)
 
-            val_pen = QPen(qcol(pal["arc"]), 4.5)
+            arc_grad = QLinearGradient(cx - r, cy + r, cx + r, cy - r)
+            arc_grad.setColorAt(0.0, qcol(t.get("SYNAPSE", "#2563eb")))
+            arc_grad.setColorAt(1.0, qcol(pal["arc"]))
+            val_pen = QPen(QBrush(arc_grad), 5.6)
             val_pen.setCapStyle(Qt.PenCapStyle.RoundCap)
             p.setPen(val_pen)
             p.drawArc(arc_rect, start_deg, span)
 
-        # Center percentage / N/A readout
-        p.setFont(mono_font(9, bold=True))
+        p.setFont(mono_font(10, bold=True))
         p.setPen(QPen(qcol(pal["value"] if self._available else pal["label"]), 1))
         p.drawText(
-            QRectF(cx - r, cy - 10, dia, 20),
+            QRectF(cx - r, cy - 11, dia, 22),
             Qt.AlignmentFlag.AlignCenter,
             self._text,
         )
 
-        # Metric label tucked into bottom arc opening
-        p.setFont(ui_font(7, bold=True))
-        p.setPen(QPen(qcol(pal["label"]), 1))
+        p.setFont(ui_font(8, bold=True))
+        p.setPen(QPen(qcol(t["TEXT_MED"] if self._available else pal["label"]), 1))
         p.drawText(
-            QRectF(0, h - 18, w, 14),
+            QRectF(0, h - 20, w, 16),
             Qt.AlignmentFlag.AlignCenter,
             self._label,
         )
@@ -668,61 +683,60 @@ class WindowsPanelWidget(NeuronPanelCard):
 
 
 class _SparklineCanvas(QWidget):
-    """QPainter canvas for the live network throughput sparkline."""
+    """QPainter dual smooth area graph for download (cyan) & upload (amber) 60s history."""
 
     def __init__(self, theme: dict[str, str], parent: QWidget | None = None):
         super().__init__(parent)
         self._theme = dict(theme)
-        self._samples: list[float] = [0.0] * 36
-        self.setFixedHeight(44)
+        self._rx_samples: list[float] = [0.0] * 40
+        self._tx_samples: list[float] = [0.0] * 40
+        self.setFixedHeight(52)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
 
     def set_samples(self, samples: list[float]) -> None:
-        self._samples = list(samples) if samples else [0.0] * 36
+        self._rx_samples = list(samples) if samples else [0.0] * 40
+        self._tx_samples = [0.0] * len(self._rx_samples)
+        self.update()
+
+    def set_dual_samples(self, rx: list[float], tx: list[float]) -> None:
+        self._rx_samples = list(rx) if rx else [0.0] * 40
+        self._tx_samples = list(tx) if tx else [0.0] * len(self._rx_samples)
         self.update()
 
     def apply_theme(self, theme: dict[str, str]) -> None:
         self._theme = dict(theme)
         self.update()
 
-    def paintEvent(self, _) -> None:
-        p = QPainter(self)
-        p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        w, h = float(self.width()), float(self.height())
-        t = self._theme
-
-        p.setBrush(QBrush(qcol(t["PANEL2"], 180)))
-        p.setPen(QPen(qcol(t["BORDER"]), 1))
-        p.drawRoundedRect(QRectF(0.5, 0.5, w - 1, h - 1), 4, 4)
-
-        # Horizontal reference gridlines
-        p.setPen(QPen(qcol(t["GRID"], 170), 1))
-        for frac in (0.33, 0.66):
-            y = h * frac
-            p.drawLine(QPointF(2, y), QPointF(w - 2, y))
-
-        data = self._samples
+    def _draw_series(
+        self,
+        p: QPainter,
+        data: list[float],
+        peak: float,
+        color_hex: str,
+        pad_x: float,
+        pad_y: float,
+        w: float,
+        h: float,
+        fill_alpha: int,
+    ) -> None:
         if len(data) < 2:
             return
-
-        peak = max(max(data), 16.0)  # floor scale at 16 KB/s so idle stays flat & clean
-        pad_x = 4.0
-        pad_y = 5.0
         usable_w = max(1.0, w - pad_x * 2)
         usable_h = max(1.0, h - pad_y * 2)
-
-        pts: list[QPointF] = []
         n = len(data)
-        for i, val in enumerate(data):
-            x = pad_x + (i / (n - 1)) * usable_w
-            norm = min(1.0, max(0.0, val / peak))
-            y = (h - pad_y) - norm * usable_h
-            pts.append(QPointF(x, y))
-
-        line_path = QPainterPath()
-        line_path.moveTo(pts[0])
-        for pt in pts[1:]:
-            line_path.lineTo(pt)
+        pts = [
+            QPointF(
+                pad_x + (i / (n - 1)) * usable_w,
+                (h - pad_y) - min(1.0, max(0.0, val / peak)) * usable_h,
+            )
+            for i, val in enumerate(data)
+        ]
+        line_path = QPainterPath(pts[0])
+        for i in range(1, n):
+            prev, cur = pts[i - 1], pts[i]
+            mx = (prev.x() + cur.x()) * 0.5
+            line_path.quadTo(prev, QPointF(mx, (prev.y() + cur.y()) * 0.5))
+        line_path.lineTo(pts[-1])
 
         fill_path = QPainterPath(line_path)
         fill_path.lineTo(QPointF(pts[-1].x(), h - 2))
@@ -730,21 +744,43 @@ class _SparklineCanvas(QWidget):
         fill_path.closeSubpath()
 
         grad = QLinearGradient(0, pad_y, 0, h)
-        grad.setColorAt(0.0, qcol(t["PRI"], 90))
-        grad.setColorAt(1.0, qcol(t["PRI"], 8))
+        grad.setColorAt(0.0, qcol(color_hex, fill_alpha))
+        grad.setColorAt(1.0, qcol(color_hex, 6))
         p.fillPath(fill_path, QBrush(grad))
-
-        p.setPen(QPen(qcol(t["PRI"]), 1.6))
+        p.setPen(QPen(qcol(color_hex), 1.5))
         p.setBrush(Qt.BrushStyle.NoBrush)
         p.drawPath(line_path)
 
-        # Highlight newest sample point
-        last = pts[-1]
-        p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(QBrush(qcol(t["PRI"], 100)))
-        p.drawEllipse(last, 4.0, 4.0)
-        p.setBrush(QBrush(qcol(t["WHITE"])))
-        p.drawEllipse(last, 2.0, 2.0)
+    def paintEvent(self, _) -> None:
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        w, h = float(self.width()), float(self.height())
+        t = self._theme
+
+        p.setBrush(QBrush(qcol(t["PANEL2"], 185)))
+        p.setPen(QPen(qcol(t["BORDER"]), 1))
+        p.drawRoundedRect(QRectF(0.5, 0.5, w - 1, h - 1), 4, 4)
+
+        p.setPen(QPen(qcol(t["GRID"], 170), 1))
+        for frac in (0.33, 0.66):
+            y = h * frac
+            p.drawLine(QPointF(2, y), QPointF(w - 2, y))
+
+        raw_peak = max(
+            max(self._rx_samples) if self._rx_samples else 0.0,
+            max(self._tx_samples) if self._tx_samples else 0.0,
+        )
+        peak = max(raw_peak, 16.0)
+        # Upload (yellow) behind download (blue) in holo-amber, else cyan/amber
+        rx_col = "#3b82f6" if t.get("NAME") == "holo-amber" else "#22d3ee"
+        tx_col = "#facc15" if t.get("NAME") == "holo-amber" else "#f59e0b"
+        self._draw_series(p, self._tx_samples, peak, tx_col, 4.0, 6.0, w, h, 64)
+        self._draw_series(p, self._rx_samples, peak, rx_col, 4.0, 6.0, w, h, 86)
+
+        pk_lbl = f"PK {raw_peak / 1024.0:.1f}M" if raw_peak >= 1024.0 else f"PK {raw_peak:.0f}K"
+        p.setFont(mono_font(7))
+        p.setPen(QPen(qcol(t["TEXT_DIM"], 210), 1))
+        p.drawText(QRectF(w - 64, 2, 60, 12), Qt.AlignmentFlag.AlignRight, pk_lbl)
 
 
 class NetworkSparklineWidget(NeuronPanelCard):
@@ -780,18 +816,23 @@ class NetworkSparklineWidget(NeuronPanelCard):
         tx = float(snap.get("net_tx_kbps", 0.0))
         history = snap.get("net_history") or []
 
+        rx_hist = snap.get("net_rx_history") or history
+        tx_hist = snap.get("net_tx_history") or []
+
         total_str = f"{net_mb * 1024.0:.0f} KB/s" if net_mb < 1.0 else f"{net_mb:.1f} MB/s"
         self.set_meta(total_str, self._theme["PRI"])
         self._rx_lbl.setText(f"↓ {self._fmt_rate_kbps(rx)}")
         self._tx_lbl.setText(f"↑ {self._fmt_rate_kbps(tx)}")
-        self._canvas.set_samples(history)
+        self._canvas.set_dual_samples(rx_hist, tx_hist)
 
     def apply_theme(self, theme: dict[str, str]) -> None:
         super().apply_theme(theme)
         if hasattr(self, "_canvas"):
             self._canvas.apply_theme(theme)
-            self._rx_lbl.setStyleSheet(f"color: {theme['PRI']}; background: transparent; border: none;")
-            self._tx_lbl.setStyleSheet(f"color: {theme['ACC2']}; background: transparent; border: none;")
+            rx_col = "#3b82f6" if theme.get("NAME") == "holo-amber" else "#22d3ee"
+            tx_col = "#facc15" if theme.get("NAME") == "holo-amber" else "#f59e0b"
+            self._rx_lbl.setStyleSheet(f"color: {rx_col}; background: transparent; border: none;")
+            self._tx_lbl.setStyleSheet(f"color: {tx_col}; background: transparent; border: none;")
 
 
 class TasksPanelWidget(NeuronPanelCard):
@@ -849,6 +890,37 @@ class TasksPanelWidget(NeuronPanelCard):
                 lbl.hide()
 
         self.set_meta(f"{len(norm)} ACTIVE", self._theme["GREEN"])
+
+    def update_history(self, entries: list[dict]) -> None:
+        """Render recent Task History entries with Complete / Not status badges."""
+        if not entries:
+            self.update_tasks([])
+            return
+
+        self._idle_lbl.hide()
+        complete_count = 0
+        for idx, lbl in enumerate(self._rows):
+            if idx < len(entries):
+                item = entries[idx]
+                task = str(item.get("task", "task"))
+                status = str(item.get("status", "Complete"))
+                ts = str(item.get("timestamp", ""))
+                is_ok = status.lower() == "complete"
+                if is_ok:
+                    complete_count += 1
+                badge = "●"
+                clipped = task if len(task) <= 18 else task[:16] + "…"
+                lbl.setText(f"{badge}  {clipped}  ·  {ts[:5]}")
+                lbl.setToolTip(f"{ts} · {task} — {status}\n{item.get('detail', '')}".strip())
+                lbl.setStyleSheet(
+                    f"color: {self._theme['GREEN'] if is_ok else self._theme['RED']}; "
+                    f"background: transparent; border: none;"
+                )
+                lbl.show()
+            else:
+                lbl.hide()
+
+        self.set_meta(f"{complete_count}/{min(len(entries), self._MAX_ROWS)} OK", self._theme["PRI"])
 
     def apply_theme(self, theme: dict[str, str]) -> None:
         super().apply_theme(theme)

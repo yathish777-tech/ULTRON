@@ -104,9 +104,42 @@ ARC_CYAN_THEME: dict[str, str] = {
     "FONT_MONO":      FONT_MONO_FAMILY,
 }
 
+# Dark Blue + Yellow command-center palette (deep navy/cobalt glass surfaces + luminous yellow).
+HOLO_AMBER_THEME: dict[str, str] = {
+    "NAME":           "holo-amber",
+    "BG":             "#040711",
+    "DARK":           "#070c1c",
+    "PANEL":          "#0b1429",
+    "PANEL2":         "#101d3b",
+    "PANEL_SURFACE":  "rgba(11, 20, 41, 232)",
+    "PANEL2_SURFACE": "rgba(16, 29, 59, 238)",
+    "BAR_BG":         "#0f1c38",
+    "BORDER":         "#1e3a6e",
+    "BORDER_A":       "#254b8f",
+    "BORDER_B":       "#3b6fd4",
+    "PRI":            "#facc15",
+    "PRI_DIM":        "#eab308",
+    "PRI_GHO":        "#172554",
+    "SYNAPSE":        "#2563eb",
+    "GRID":           "#112244",
+    "ACC":            "#f59e0b",
+    "ACC2":           "#fef08a",
+    "GREEN":          "#10b981",
+    "GREEN_D":        "#059669",
+    "RED":            "#ef4444",
+    "MUTED_C":        "#ef4444",
+    "TEXT":           "#f8fafc",
+    "TEXT_MED":       "#bfdbfe",
+    "TEXT_DIM":       "#7da0cc",
+    "WHITE":          "#fef9c3",
+    "FONT_UI":        FONT_UI_FAMILY,
+    "FONT_MONO":      FONT_MONO_FAMILY,
+}
+
 THEMES: dict[str, dict[str, str]] = {
-    "neuron":   NEURON_THEME,
-    "arc-cyan": ARC_CYAN_THEME,
+    "neuron":     NEURON_THEME,
+    "arc-cyan":   ARC_CYAN_THEME,
+    "holo-amber": HOLO_AMBER_THEME,
 }
 
 HUE_LINKED_KEYS: tuple[str, ...] = (
@@ -248,7 +281,7 @@ def qcol(hex_color: str, alpha: int | None = None) -> QColor:
 
 def get_theme(name: str = DEFAULT_THEME_NAME) -> dict[str, str]:
     """Return a copy of the requested theme dictionary, falling back to 'arc-cyan' or 'neuron'."""
-    key = (name or DEFAULT_THEME_NAME).strip().lower()
+    key = (name or DEFAULT_THEME_NAME).strip().lower().replace("_", "-")
     base = THEMES.get(key) or THEMES.get("arc-cyan") or NEURON_THEME
     return dict(base)
 
@@ -340,6 +373,14 @@ def get_state_badge(
     """Return badge styling metadata for the current HUD state."""
     key = resolve_hud_state(state, muted=muted, speaking=speaking)
     badge = dict(STATE_BADGES.get(key, STATE_BADGES["STANDBY"]))
+    if theme and theme.get("NAME") == "holo-amber" and key not in ("MUTED", "ERROR"):
+        badge["core_accent"] = "#fde047" if key == "SPEAKING" else theme["PRI"]
+        badge["secondary"] = "#2563eb"
+        badge["color"] = "#fef9c3" if key in ("SPEAKING", "PTT", "WAKE") else theme["PRI"]
+        badge["bg"] = "rgba(16, 29, 59, 232)"
+        badge["border"] = theme["PRI"] if key != "STANDBY" else theme["BORDER_B"]
+        badge["glow"] = theme["ACC2"]
+        return badge
     if theme and key in ("STANDBY", "LISTENING"):
         # Respect live custom accent shifts on primary cyan states.
         badge["core_accent"] = theme["PRI"]
@@ -533,5 +574,139 @@ def build_dialog_stylesheet(theme: dict[str, str], class_name: str, radius: int 
         f"  background: rgba(6, 13, 24, 245);"
         f"  border: 1px solid {theme['BORDER_B']};"
         f"  border-radius: {radius}px;"
+        f"}}"
+    )
+
+
+# ── Phase 1: Centralized Design System Tokens & Unified State Machine ─────────
+
+SPACING_GRID_PX = 8
+
+DESIGN_TOKENS: dict[str, Any] = {
+    "spacing": {
+        "base": SPACING_GRID_PX,
+        "xs": 4,
+        "sm": 8,
+        "md": 16,
+        "lg": 24,
+        "xl": 32,
+    },
+    "radius": {
+        "chip": 4,
+        "sm": 6,
+        "md": 8,
+        "lg": 12,
+        "pill": 20,
+    },
+    "stroke": {
+        "hairline": 1.0,
+        "ring_thin": 1.2,
+        "ring_mid": 1.8,
+        "ring_bold": 2.6,
+        "arc_telemetry": 3.2,
+    },
+    "glow": {
+        "idle_alpha": 42,
+        "active_alpha": 108,
+        "speaking_alpha": 156,
+        "muted_alpha": 18,
+    },
+    "motion": {
+        "active_fps": 60,
+        "idle_fps": 15,
+        "active_interval_ms": 16,
+        "idle_interval_ms": 66,
+        "reduced_interval_ms": 120,
+        "attack": 0.42,
+        "release": 0.14,
+    },
+    "type_px": {
+        "min": 12,
+        "data": 12,
+        "body": 13,
+        "label": 12,
+        "title": 16,
+        "clock": 18,
+    },
+}
+
+HUD_STATES: tuple[str, ...] = ("idle", "listening", "thinking", "speaking", "muted", "error")
+
+SEMANTIC_COLORS: dict[str, str] = {
+    "normal": "#22d3ee",   # cyan
+    "warning": "#f59e0b",  # amber
+    "muted": "#ef4444",    # red
+    "error": "#ef4444",    # red
+    "success": "#10b981",  # green
+    "download": "#22d3ee", # cyan (network RX)
+    "upload": "#f59e0b",   # amber (network TX)
+}
+
+
+def get_semantic_colors(theme: dict[str, str] | None = None) -> dict[str, str]:
+    """Return theme-aware semantic color map (cyan=normal, amber=warning, red=muted/error, green=success)."""
+    t = theme or NEURON_THEME
+    return {
+        "normal": t.get("PRI", SEMANTIC_COLORS["normal"]),
+        "warning": t.get("ACC", SEMANTIC_COLORS["warning"]),
+        "muted": t.get("MUTED_C", SEMANTIC_COLORS["muted"]),
+        "error": t.get("RED", SEMANTIC_COLORS["error"]),
+        "success": t.get("GREEN", SEMANTIC_COLORS["success"]),
+        "download": SEMANTIC_COLORS["download"] if t.get("NAME") != "holo-amber" else "#22d3ee",
+        "upload": SEMANTIC_COLORS["upload"] if t.get("NAME") != "holo-amber" else "#f59e0b",
+    }
+
+
+def normalize_core_state(state: str, muted: bool = False, speaking: bool = False) -> str:
+    """
+    Canonical 6-state machine driving all core, waveform, and network animations:
+    'idle' | 'listening' | 'thinking' | 'speaking' | 'muted' | 'error'.
+    """
+    key = resolve_hud_state(state, muted=muted, speaking=speaking)
+    return {
+        "STANDBY": "idle",
+        "LISTENING": "listening",
+        "PTT": "listening",
+        "WAKE": "listening",
+        "THINKING": "thinking",
+        "PROCESSING": "thinking",
+        "SPEAKING": "speaking",
+        "MUTED": "muted",
+        "ERROR": "error",
+    }.get(key, "idle")
+
+
+def get_motion_interval_ms(
+    state: str,
+    muted: bool = False,
+    speaking: bool = False,
+    reduced_motion: bool = False,
+) -> int:
+    """Return adaptive QTimer interval: 60 FPS active, 15 FPS idle, slower when reduced_motion is on."""
+    motion = DESIGN_TOKENS["motion"]
+    if reduced_motion:
+        return int(motion["reduced_interval_ms"])
+    core = normalize_core_state(state, muted=muted, speaking=speaking)
+    if core in ("listening", "thinking", "speaking", "error"):
+        return int(motion["active_interval_ms"])
+    return int(motion["idle_interval_ms"])
+
+
+def get_type_px(role: str = "data") -> int:
+    """Return pixel size enforcing the 12px minimum floor."""
+    px_map = DESIGN_TOKENS["type_px"]
+    return max(int(px_map["min"]), int(px_map.get(role, px_map["data"])))
+
+
+def build_chip_stylesheet(badge: dict[str, Any], radius: int = 4) -> str:
+    """Compact header status chip stylesheet (avoids duplicating a giant muted banner)."""
+    return (
+        f"QLabel {{"
+        f"  color: {badge['color']};"
+        f"  background: {badge['bg']};"
+        f"  border: 1px solid {badge['border']};"
+        f"  border-radius: {radius}px;"
+        f"  padding: 2px 8px;"
+        f"  letter-spacing: 1px;"
         f"}}"
     )

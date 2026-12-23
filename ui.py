@@ -64,11 +64,14 @@ from PyQt6.QtWidgets import (
 from core.clipboard_history import ClipboardHistory
 from core.ptt import PTTController
 
+from gui.dynamic_island import DynamicIslandWidget
 from gui.neuron_reactor import NeuronReactorWidget, WaveformBarWidget
 from gui.neuron_theme import (
     ARC_CYAN_THEME,
+    HOLO_AMBER_THEME,
     NEURON_THEME,
     build_badge_stylesheet,
+    build_chip_stylesheet,
     build_button_stylesheet,
     build_dialog_stylesheet,
     build_input_stylesheet,
@@ -160,6 +163,17 @@ _HUE_LINKED = (
 _PALETTE_DEFAULTS: dict[str, str] = {k: getattr(C, k) for k in _HUE_LINKED}
 
 DEFAULT_UI_COLOR = _PALETTE_DEFAULTS["PRI"]
+
+
+def apply_ui_theme(theme_name: str) -> bool:
+    """Switch the active HUD palette to a named theme preset ('neuron', 'holo-amber', 'arc-cyan')."""
+    global _ACTIVE_THEME
+    t = get_theme(theme_name)
+    _ACTIVE_THEME = t
+    for key in _HUE_LINKED:
+        if key in t:
+            setattr(C, key, t[key])
+    return True
 
 
 def apply_ui_accent(accent_hex: str) -> bool:
@@ -270,7 +284,7 @@ class LogWidget(QTextEdit):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setReadOnly(True)
-        self.setFont(mono_font(9))
+        self.setFont(ui_font(9))
         self.apply_theme(_ACTIVE_THEME)
         self._queue: list[str] = []
         self._typing = False
@@ -332,10 +346,15 @@ class LogWidget(QTextEdit):
             "ai":   qcol(C.PRI),
             "err":  qcol(C.RED),
             "file": qcol(C.GREEN),
-            "net":  qcol(C.ACC2),
-            "sys":  qcol(C.ACC2),
+            "net":  qcol(C.TEXT_MED),
+            "sys":  qcol(C.TEXT_DIM),
             "act":  qcol(C.TEXT_MED),
         }.get(tag, qcol(C.TEXT))
+
+    def _apply_block_spacing(self, cur, is_sys: bool = False) -> None:
+        bf = cur.blockFormat()
+        bf.setBottomMargin(4.0 if is_sys else 8.0)
+        cur.setBlockFormat(bf)
 
     def _next(self) -> None:
         if not self._queue:
@@ -349,15 +368,21 @@ class LogWidget(QTextEdit):
         # Long messages insert immediately so backlog never delays live logs.
         if len(self._text) > 160:
             cur = self.textCursor()
+            cur.movePosition(cur.MoveOperation.End)
+            self._apply_block_spacing(cur, is_sys=(self._tag == "sys"))
             fmt = cur.charFormat()
             fmt.setForeground(QBrush(self._color_for_tag(self._tag)))
-            cur.movePosition(cur.MoveOperation.End)
+            fmt.setFontWeight(QFont.Weight.DemiBold if self._tag == "ai" else QFont.Weight.Normal)
             cur.insertText(self._text + "\n", fmt)
             self.setTextCursor(cur)
             self.verticalScrollBar().setValue(self.verticalScrollBar().maximum())
             QTimer.singleShot(12, self._next)
             return
 
+        cur = self.textCursor()
+        cur.movePosition(cur.MoveOperation.End)
+        self._apply_block_spacing(cur, is_sys=(self._tag == "sys"))
+        self.setTextCursor(cur)
         self._tmr.start(6)
 
     def _step(self) -> None:
@@ -366,6 +391,7 @@ class LogWidget(QTextEdit):
             cur = self.textCursor()
             fmt = cur.charFormat()
             fmt.setForeground(QBrush(self._color_for_tag(self._tag)))
+            fmt.setFontWeight(QFont.Weight.DemiBold if self._tag == "ai" else QFont.Weight.Normal)
             cur.movePosition(cur.MoveOperation.End)
             cur.insertText(chunk, fmt)
             self.setTextCursor(cur)
@@ -968,23 +994,32 @@ class CustomizeOverlay(QWidget):
         clr_hdr.addWidget(_lbl("UI ACCENT COLOUR", 8, True, C.TEXT_DIM, Qt.AlignmentFlag.AlignLeft))
         clr_hdr.addStretch()
 
-        arc_btn = QPushButton("ARC-CYAN")
-        arc_btn.setFixedSize(70, 22)
+        holo_btn = QPushButton("HOLO")
+        holo_btn.setFixedSize(50, 22)
+        holo_btn.setFont(mono_font(7, bold=True))
+        holo_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        holo_btn.setStyleSheet(build_button_stylesheet(_ACTIVE_THEME, "ghost", radius=4, padding="0 6px"))
+        holo_btn.clicked.connect(lambda: self._select_preset("holo-amber", HOLO_AMBER_THEME["PRI"]))
+        clr_hdr.addWidget(holo_btn)
+
+        arc_btn = QPushButton("CYAN")
+        arc_btn.setFixedSize(50, 22)
         arc_btn.setFont(mono_font(7, bold=True))
         arc_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         arc_btn.setStyleSheet(build_button_stylesheet(_ACTIVE_THEME, "ghost", radius=4, padding="0 6px"))
-        arc_btn.clicked.connect(lambda: self._set_color(ARC_CYAN_THEME["PRI"]))
+        arc_btn.clicked.connect(lambda: self._select_preset("arc-cyan", ARC_CYAN_THEME["PRI"]))
         clr_hdr.addWidget(arc_btn)
 
         df_btn = QPushButton("NEURON")
-        df_btn.setFixedSize(64, 22)
+        df_btn.setFixedSize(62, 22)
         df_btn.setFont(mono_font(7, bold=True))
         df_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         df_btn.setStyleSheet(build_button_stylesheet(_ACTIVE_THEME, "primary", radius=4, padding="0 6px"))
-        df_btn.clicked.connect(lambda: self._set_color(DEFAULT_UI_COLOR))
+        df_btn.clicked.connect(lambda: self._select_preset("neuron", DEFAULT_UI_COLOR))
         clr_hdr.addWidget(df_btn)
         lay.addLayout(clr_hdr)
 
+        self._selected_theme = ""
         self._initial_color = (ui_color or DEFAULT_UI_COLOR).strip().lower()
         self._sel_color = self._initial_color
         self.on_preview = None
@@ -1026,6 +1061,13 @@ class CustomizeOverlay(QWidget):
         cancel_btn.clicked.connect(self._cancel)
         btn_row.addWidget(cancel_btn)
         lay.addLayout(btn_row)
+
+    def _select_preset(self, theme_name: str, pri_hex: str) -> None:
+        self._selected_theme = theme_name
+        self._set_color(pri_hex, update_wheel=True, preview=False)
+        w = self.window()
+        if hasattr(w, "set_theme"):
+            w.set_theme(theme_name, persist=False)
 
     def _set_color(self, hx: str, update_wheel: bool = True, preview: bool = True) -> None:
         self._sel_color = hx.strip().lower()
@@ -1655,8 +1697,11 @@ class MainWindow(QMainWindow):
         self._assistant_name: str = (_cfg.get("assistant_name") or "VISION").strip()
         _display = self._assistant_name.upper()
 
+        _ui_theme = (_cfg.get("ui_theme") or "neuron").strip().lower().replace("_", "-")
         _ui_color = (_cfg.get("ui_color") or "").strip()
-        if _ui_color and _ui_color.lower() != DEFAULT_UI_COLOR:
+        if _ui_theme in ("holo-amber", "arc-cyan"):
+            apply_ui_theme(_ui_theme)
+        elif _ui_color and _ui_color.lower() != DEFAULT_UI_COLOR:
             apply_ui_accent(_ui_color)
 
         self.setWindowTitle(f"{_display} — NEURON SYSTEMS")
@@ -1690,6 +1735,8 @@ class MainWindow(QMainWindow):
         self._raw_state = "STANDBY"
         self._ptt_active = False
         self._wake_enabled = False
+        self._island_enabled = False
+        self._island: DynamicIslandWidget | None = None
         self._ptt = PTTController(
             release_tail_ms=300,
             on_barge_in=self._do_interrupt,
@@ -1801,11 +1848,29 @@ class MainWindow(QMainWindow):
         # Quick-access drawer (toggled from header ⚙) + Bottom utility bar sync
         self._quick_drawer = self._build_quick_drawer()
         self._update_autostart_btn(self._check_autostart())
-        from memory.config_manager import get_brief_enabled as _gbe, get_wake_enabled as _gwe
+        from memory.config_manager import (
+            get_brief_enabled as _gbe,
+            get_dynamic_island_enabled as _gdie,
+            get_wake_enabled as _gwe,
+        )
 
         self._update_brief_btn(_gbe())
         self._wake_enabled = _gwe()
         self._update_wake_btn(self._wake_enabled)
+        self._island_enabled = _gdie()
+        self._update_island_btn(self._island_enabled)
+        self._update_theme_btn(_ACTIVE_THEME.get("NAME", "neuron"))
+        try:
+            from memory.config_manager import get_reduced_motion as _grm
+
+            self._reduced_motion = _grm()
+        except Exception:
+            self._reduced_motion = False
+        self.hud.set_reduced_motion(self._reduced_motion)
+        self._waveform_bar.set_reduced_motion(self._reduced_motion)
+        self._update_motion_btn(self._reduced_motion)
+        if self._island_enabled:
+            self._set_dynamic_island_visible(True, persist=False)
 
         self._wake_flash_tmr = QTimer(self)
         self._wake_flash_tmr.setSingleShot(True)
@@ -1861,6 +1926,7 @@ class MainWindow(QMainWindow):
         if app_inst is not None:
             app_inst.installEventFilter(self)
             app_inst.aboutToQuit.connect(self._force_end_ptt)
+            app_inst.aboutToQuit.connect(self._cleanup_island)
 
         self._apply_state("STANDBY")
 
@@ -1883,6 +1949,13 @@ class MainWindow(QMainWindow):
             act_remote = QAction("Remote Control", self)
             act_remote.triggered.connect(self._open_remote)
             menu.addAction(act_remote)
+
+            self._tray_island_act = QAction(
+                "Hide Dynamic Island" if self._island_enabled else "Show Dynamic Island",
+                self,
+            )
+            self._tray_island_act.triggered.connect(self._toggle_dynamic_island)
+            menu.addAction(self._tray_island_act)
 
             act_settings = QAction("Settings", self)
             act_settings.triggered.connect(self._open_customize)
@@ -1914,6 +1987,11 @@ class MainWindow(QMainWindow):
 
     def closeEvent(self, event) -> None:
         self._force_end_ptt()
+        self._cleanup_island()
+        if hasattr(self, "hud") and hasattr(self.hud, "stop"):
+            self.hud.stop()
+        if hasattr(self, "_waveform_bar") and hasattr(self._waveform_bar, "stop"):
+            self._waveform_bar.stop()
         if hasattr(self, "_wake_flash_tmr"):
             self._wake_flash_tmr.stop()
         app_inst = QApplication.instance()
@@ -2380,12 +2458,30 @@ class MainWindow(QMainWindow):
         self._systems_panel.update_metrics(snap)
         self._windows_panel.update_windows(snap.get("windows"))
         self._network_panel.update_network(snap)
-        self._tasks_panel.update_tasks(self._collect_active_tasks())
+        try:
+            from memory.task_history import list_tasks as _list_tasks
+
+            hist = _list_tasks(4)
+            if hist:
+                self._tasks_panel.update_history(hist)
+            else:
+                self._tasks_panel.update_tasks(self._collect_active_tasks())
+        except Exception:
+            self._tasks_panel.update_tasks(self._collect_active_tasks())
 
         net_mb = float(snap.get("net", 0.0))
+        net_rx = float(snap.get("net_rx_kbps", 0.0))
+        net_tx = float(snap.get("net_tx_kbps", 0.0))
         net_str = f"{net_mb * 1024:.0f}KB/s" if net_mb < 1.0 else f"{net_mb:.1f}MB/s"
         net_pct = min(100.0, net_mb * 10.0)
-        self.hud.set_telemetry(snap.get("cpu", 0.0), snap.get("mem", 0.0), net_pct, net_str)
+        self.hud.set_telemetry(
+            snap.get("cpu", 0.0),
+            snap.get("mem", 0.0),
+            net_pct,
+            net_str,
+            gpu=float(snap.get("gpu", -1.0)),
+        )
+        self.hud.set_network_rates(net_rx, net_tx)
 
     def _build_header(self) -> QWidget:
         w = QWidget()
@@ -2428,11 +2524,11 @@ class MainWindow(QMainWindow):
         left_wrap.addStretch(1)
         lay.addLayout(left_wrap, stretch=1)
 
-        # Center: Geometrically centered bracketed HUD state badge
-        self._header_badge = QLabel("[ STANDBY ]")
-        self._header_badge.setFont(mono_font(9, bold=True))
+        # Center: Compact header status chip (keeps muted status understated)
+        self._header_badge = QLabel("STANDBY")
+        self._header_badge.setFont(mono_font(7, bold=True))
         self._header_badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self._header_badge.setMinimumWidth(148)
+        self._header_badge.setMinimumWidth(96)
         lay.addWidget(self._header_badge, stretch=0)
 
         # Right: Live clock + date
@@ -2640,6 +2736,21 @@ class MainWindow(QMainWindow):
         plugin_btn.clicked.connect(self._open_plugin_manager)
         lay.addWidget(plugin_btn)
 
+        clips_btn = QPushButton("📋  CLIPBOARD HISTORY")
+        clips_btn.setFixedHeight(26)
+        clips_btn.setFont(mono_font(7))
+        clips_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        clips_btn.setStyleSheet(btn_dim)
+        clips_btn.clicked.connect(self._open_clipboard_history)
+        lay.addWidget(clips_btn)
+
+        self._util_island_btn = QPushButton("🏝  ISLAND: OFF")
+        self._util_island_btn.setFixedHeight(26)
+        self._util_island_btn.setFont(mono_font(7))
+        self._util_island_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._util_island_btn.clicked.connect(self._toggle_dynamic_island)
+        lay.addWidget(self._util_island_btn)
+
         w.adjustSize()
         return w
 
@@ -2768,9 +2879,9 @@ class MainWindow(QMainWindow):
         )
         lay = QHBoxLayout(w)
         lay.setContentsMargins(10, 4, 12, 4)
-        lay.setSpacing(5)
+        lay.setSpacing(4)
 
-        util_style = build_button_stylesheet(_ACTIVE_THEME, "utility", radius=4, padding="0 7px")
+        util_style = build_button_stylesheet(_ACTIVE_THEME, "utility", radius=4, padding="0 6px")
 
         def _ubtn(text: str, tip: str, cb=None, enabled: bool = True) -> QPushButton:
             b = QPushButton(text)
@@ -2786,15 +2897,16 @@ class MainWindow(QMainWindow):
             lay.addWidget(b)
             return b
 
-        _ubtn("⚙ Settings", "Customise Assistant, Owner Name & HUD Colour", self._open_customize)
-        _ubtn("🧩 Plugins", "Manage Loaded VISION Plugins", self._open_plugin_manager)
-        _ubtn("📡 Remote", "Open Remote Dashboard QR Pairing", self._open_remote)
-
         self._util_brief_btn = _ubtn("☀ Brief", "Toggle Morning Briefing", self._toggle_brief)
         self._util_autostart_btn = _ubtn("⟳ Auto", "Toggle OS Auto-Start", self._toggle_autostart)
-        _ubtn("⊞ Shortcut", "Create Desktop Shortcut", self._create_desktop_shortcut)
-        _ubtn("📋 Clips", "Open Clipboard History (All Paste)", self._open_clipboard_history)
         self._util_wake_btn = _ubtn("🎙 Wake: OFF", "Toggle 'Hey VISION' / 'Hi VISION' wake word", self._toggle_wake, enabled=True)
+        self._util_theme_btn = _ubtn(
+            "◈ Theme: NEURON",
+            "Cycle HUD Theme (Neuron / Holo Amber / Arc Cyan)",
+            self._cycle_theme,
+        )
+        self._util_motion_btn = _ubtn("◌ Motion", "Toggle Reduced Motion Mode", self._toggle_reduced_motion, enabled=True)
+        _ubtn("⚙ Settings", "Customise Assistant, Owner Name & HUD Colour", self._open_customize)
         _ubtn("⛶", "Toggle Fullscreen [F11]", self._toggle_fullscreen)
         _ubtn("—", "Minimize Window", self.showMinimized)
 
@@ -2995,6 +3107,175 @@ class MainWindow(QMainWindow):
         if (self._raw_state or "").strip().upper() == "WAKE":
             self._apply_state("LISTENING")
 
+    def _ensure_island(self) -> DynamicIslandWidget:
+        if self._island is not None:
+            return self._island
+        from memory.config_manager import (
+            get_dynamic_island_mode,
+            get_dynamic_island_pos,
+            save_dynamic_island_mode,
+            save_dynamic_island_pos,
+        )
+
+        island = DynamicIslandWidget(theme=_ACTIVE_THEME, mode=get_dynamic_island_mode())
+        pos = get_dynamic_island_pos()
+        if pos is not None:
+            island.set_position_clamped(pos["x"], pos["y"])
+        else:
+            island.place_default()
+
+        island.ptt_pressed.connect(lambda: self._begin_ptt(source="island"))
+        island.ptt_released.connect(lambda: self._end_ptt(source="island"))
+        island.mute_toggled.connect(self._toggle_mute)
+        island.screenshot_requested.connect(self._island_take_screenshot)
+        island.restore_requested.connect(self._restore_from_tray)
+        island.position_changed.connect(lambda x, y: save_dynamic_island_pos(x, y))
+        island.mode_changed.connect(lambda m: save_dynamic_island_mode(m))
+        island.set_state(
+            self._raw_state,
+            muted=self._muted,
+            speaking=(self._raw_state.strip().upper() == "SPEAKING"),
+        )
+        self._island = island
+        return island
+
+    def _set_dynamic_island_visible(self, visible: bool, persist: bool = True) -> None:
+        self._island_enabled = bool(visible)
+        if persist:
+            from memory.config_manager import save_dynamic_island_enabled
+
+            save_dynamic_island_enabled(self._island_enabled)
+        if self._island_enabled:
+            island = self._ensure_island()
+            island.show()
+            island.raise_()
+        elif self._island is not None:
+            self._island.hide()
+        self._update_island_btn(self._island_enabled)
+
+    def _toggle_dynamic_island(self) -> None:
+        self._set_dynamic_island_visible(not self._island_enabled, persist=True)
+        self._log.append_log(f"SYS: [HUD] Dynamic Island {'shown' if self._island_enabled else 'hidden'}.")
+
+    def _update_island_btn(self, enabled: bool) -> None:
+        if hasattr(self, "_util_island_btn"):
+            self._util_island_btn.setText("🏝 Island: ON" if enabled else "🏝 Island: OFF")
+            self._util_island_btn.setStyleSheet(
+                build_button_stylesheet(
+                    _ACTIVE_THEME,
+                    "success" if enabled else "utility",
+                    radius=4,
+                    padding="0 7px",
+                )
+            )
+        if hasattr(self, "_tray_island_act") and self._tray_island_act is not None:
+            self._tray_island_act.setText("Hide Dynamic Island" if enabled else "Show Dynamic Island")
+
+    def set_theme(self, theme_name: str, persist: bool = True) -> bool:
+        """Switch HUD theme preset ('neuron', 'holo-amber', 'arc-cyan') at runtime."""
+        old = current_palette()
+        ok = apply_ui_theme(theme_name)
+        if not ok:
+            return False
+        retheme_all_widgets(old, current_palette())
+        resolved = _ACTIVE_THEME.get("NAME", "neuron")
+        self._update_theme_btn(resolved)
+        if persist:
+            try:
+                from memory.config_manager import save_ui_theme
+
+                save_ui_theme(resolved)
+            except Exception:
+                pass
+        return True
+
+    def _cycle_theme(self) -> None:
+        order = ("neuron", "holo-amber", "arc-cyan")
+        cur = _ACTIVE_THEME.get("NAME", "neuron")
+        nxt = order[(order.index(cur) + 1) % len(order)] if cur in order else "holo-amber"
+        if self.set_theme(nxt, persist=True):
+            self._log.append_log(f"SYS: HUD theme switched — {nxt.upper()}")
+
+    def _update_theme_btn(self, theme_name: str) -> None:
+        if hasattr(self, "_util_theme_btn"):
+            short = {
+                "neuron": "NEURON",
+                "holo-amber": "HOLO",
+                "arc-cyan": "CYAN",
+            }.get(theme_name, theme_name.upper())
+            self._util_theme_btn.setText(f"◈ Theme: {short}")
+            self._util_theme_btn.setStyleSheet(
+                build_button_stylesheet(
+                    _ACTIVE_THEME,
+                    "primary" if theme_name == "holo-amber" else "utility",
+                    radius=4,
+                    padding="0 6px",
+                )
+            )
+
+    def _toggle_reduced_motion(self) -> None:
+        self._reduced_motion = not getattr(self, "_reduced_motion", False)
+        self.hud.set_reduced_motion(self._reduced_motion)
+        self._waveform_bar.set_reduced_motion(self._reduced_motion)
+        self._update_motion_btn(self._reduced_motion)
+        try:
+            from memory.config_manager import save_reduced_motion
+
+            save_reduced_motion(self._reduced_motion)
+        except Exception:
+            pass
+        self._log.append_log(
+            f"SYS: Reduced motion {'enabled' if self._reduced_motion else 'disabled'}."
+        )
+
+    def _update_motion_btn(self, enabled: bool) -> None:
+        if hasattr(self, "_util_motion_btn"):
+            self._util_motion_btn.setText("◌ Calm" if enabled else "◌ Motion")
+            self._util_motion_btn.setStyleSheet(
+                build_button_stylesheet(
+                    _ACTIVE_THEME,
+                    "amber" if enabled else "utility",
+                    radius=4,
+                    padding="0 6px",
+                )
+            )
+
+    def set_audio_level(self, rms: float) -> None:
+        """Thread-safe audio RMS update (0.0..1.0) for the reactor and waveform bar."""
+        if hasattr(self, "hud") and hasattr(self.hud, "set_audio_level"):
+            self.hud.set_audio_level(rms)
+        if hasattr(self, "_waveform_bar") and hasattr(self._waveform_bar, "set_audio_level"):
+            self._waveform_bar.set_audio_level(rms)
+
+    def _island_take_screenshot(self) -> None:
+        def _worker():
+            try:
+                from actions.screenshot import capture_screenshot
+
+                class _Proxy:
+                    def __init__(self, win: MainWindow):
+                        self._w = win
+
+                    def write_log(self, txt: str) -> None:
+                        self._w._log_sig.emit(txt)
+
+                    def show_camera_frame(self, img_bytes: bytes) -> None:
+                        self._w._camera_sig.emit(img_bytes)
+
+                capture_screenshot(mode="fullscreen", player=_Proxy(self), show_preview=True)
+            except Exception as exc:
+                self._log_sig.emit(f"ERR: Screenshot failed — {exc}")
+
+        threading.Thread(target=_worker, daemon=True, name="island-shot").start()
+
+    def _cleanup_island(self) -> None:
+        if self._island is not None:
+            try:
+                self._island.hide()
+                self._island.close()
+            except Exception:
+                pass
+
     # ── Customization ─────────────────────────────────────────────────────────────
 
     def _open_customize(self) -> None:
@@ -3033,11 +3314,21 @@ class MainWindow(QMainWindow):
             self._tray.setToolTip(f"{display} · NEURON SYSTEMS")
 
         color_changed = False
-        if ui_color:
+        selected_preset = getattr(self._customize_overlay, "_selected_theme", "")
+        if selected_preset in ("neuron", "holo-amber", "arc-cyan"):
+            self.set_theme(selected_preset, persist=True)
+            color_changed = True
+        elif ui_color:
             old = current_palette()
             if apply_ui_accent(ui_color):
                 retheme_all_widgets(old, current_palette())
                 color_changed = old["PRI"] != C.PRI
+                try:
+                    from memory.config_manager import save_ui_theme
+
+                    save_ui_theme("neuron")
+                except Exception:
+                    pass
 
         try:
             data = _read_full_config()
@@ -3112,11 +3403,12 @@ class MainWindow(QMainWindow):
         self._position_clipboard_panel()
 
     def _position_clipboard_panel(self) -> None:
+        """Dock clipboard toast in the bottom-right corner so it never covers the news panel."""
         cw = self.centralWidget()
-        pw = ClipboardPanel._W
+        pw = min(ClipboardPanel._W, max(260, cw.width() - 32))
         ph = self._clipboard_panel.sizeHint().height() or ClipboardPanel._H
-        x = (cw.width() - pw) // 2
-        y = cw.height() - ph - 42
+        x = max(12, cw.width() - pw - 16)
+        y = max(64, cw.height() - ph - 48)
         self._clipboard_panel.setGeometry(x, y, pw, ph)
         self._clipboard_panel.raise_()
 
@@ -3132,9 +3424,16 @@ class MainWindow(QMainWindow):
 
     def _on_ptt_sig(self, active: bool) -> None:
         if active:
-            self._begin_ptt(source="signal")
+            self._begin_ptt(source="global")
         else:
-            self._end_ptt(force=True)
+            self._end_ptt(source="global")
+
+    def set_global_ptt_hint(self, binding_display: str) -> None:
+        """Show the active global PTT hotkey in the V · PTT button tooltip."""
+        if hasattr(self, "_ptt_btn") and binding_display:
+            self._ptt_btn.setToolTip(
+                f"Hold 'V', mouse, or global [{binding_display}] anywhere (even minimized)"
+            )
 
     def _begin_ptt(self, source: str = "key") -> bool:
         was_speaking = (self._raw_state.strip().upper() == "SPEAKING") or self.hud.speaking
@@ -3245,7 +3544,9 @@ class MainWindow(QMainWindow):
 
         badge = get_state_badge(state, muted=self._muted, speaking=speaking, theme=_ACTIVE_THEME)
         self._header_badge.setText(badge["bracketed"])
-        self._header_badge.setStyleSheet(build_badge_stylesheet(badge, radius=5))
+        self._header_badge.setStyleSheet(build_chip_stylesheet(badge, radius=4))
+        if self._island is not None:
+            self._island.set_state(state, muted=self._muted, speaking=speaking)
 
     def _check_config(self) -> bool:
         if not API_FILE.exists():
@@ -3281,12 +3582,15 @@ class MainWindow(QMainWindow):
             bar.setStyleSheet(
                 f"QWidget#NeuronUtilityBar {{ background: {theme['DARK']}; border-top: 1px solid {theme['BORDER']}; }}"
             )
-            util_css = build_button_stylesheet(theme, "utility", radius=4, padding="0 7px")
+            util_css = build_button_stylesheet(theme, "utility", radius=4, padding="0 6px")
             for btn in bar.findChildren(QPushButton):
                 if btn not in (
                     getattr(self, "_util_brief_btn", None),
                     getattr(self, "_util_autostart_btn", None),
+                    getattr(self, "_util_island_btn", None),
                     getattr(self, "_util_wake_btn", None),
+                    getattr(self, "_util_theme_btn", None),
+                    getattr(self, "_util_motion_btn", None),
                 ):
                     btn.setStyleSheet(util_css)
         if hasattr(self, "_drawer_btn"):
@@ -3328,6 +3632,11 @@ class MainWindow(QMainWindow):
             pass
         if hasattr(self, "_wake_enabled"):
             self._update_wake_btn(self._wake_enabled)
+        if hasattr(self, "_island_enabled"):
+            self._update_island_btn(self._island_enabled)
+        self._update_theme_btn(theme.get("NAME", "neuron"))
+        if self._island is not None:
+            self._island.apply_theme(theme)
 
     def _on_setup_done(self, key: str, os_name: str) -> None:
         os.makedirs(CONFIG_DIR, exist_ok=True)
@@ -3466,6 +3775,13 @@ class VISIONUI:
     def wake_enabled(self) -> bool:
         return self._win._wake_enabled
 
+    @property
+    def dynamic_island_enabled(self) -> bool:
+        return self._win._island_enabled
+
+    def toggle_dynamic_island(self) -> None:
+        self._win._toggle_dynamic_island()
+
     def trigger_wake_flash(self) -> None:
         """Thread-safe: show subtle [ WAKE ] HUD pulse (never overrides active PTT)."""
         self._win.trigger_wake_flash()
@@ -3522,3 +3838,47 @@ class VISIONUI:
     def stop_speaking(self) -> None:
         if not self.muted:
             self.set_state("LISTENING")
+
+    def set_theme(self, theme_name: str, persist: bool = True) -> bool:
+        """Switch the active HUD theme preset ('neuron', 'holo-amber', 'arc-cyan')."""
+        return self._win.set_theme(theme_name, persist=persist)
+
+    def set_audio_level(self, rms: float) -> None:
+        """Thread-safe audio RMS update (0.0..1.0) for the reactor and waveform bar."""
+        self._win.set_audio_level(rms)
+
+    def trigger_ptt_press(self) -> None:
+        """Thread-safe: begin Push-to-Talk (e.g., from global minimized hotkey)."""
+        self._win._ptt_sig.emit(True)
+
+    def trigger_ptt_release(self) -> None:
+        """Thread-safe: release Push-to-Talk with tail grace."""
+        self._win._ptt_sig.emit(False)
+
+    def set_global_ptt_hint(self, binding_display: str) -> None:
+        """Display the active global PTT hotkey binding in the HUD tooltip."""
+        self._win.set_global_ptt_hint(binding_display)
+
+    def set_island_mode(self, mode: str) -> str:
+        """Switch Dynamic Island size between 'small', 'medium', and 'large'."""
+        island = self._win._ensure_island()
+        resolved = island.set_mode(mode, emit=True)
+        if not self._win._island_enabled:
+            self._win._set_dynamic_island_visible(True, persist=True)
+        return resolved
+
+    def show_island_toast(self, text: str) -> None:
+        """Thread-safe status snippet update on the Dynamic Island."""
+        if self._win._island is not None:
+            self._win._island.show_toast_threadsafe(text)
+
+    def refresh_task_history(self) -> None:
+        """Refresh the TASKS panel with latest persisted Task History entries."""
+        try:
+            from memory.task_history import list_tasks
+
+            hist = list_tasks(4)
+            if hist:
+                self._win._tasks_panel.update_history(hist)
+        except Exception:
+            pass

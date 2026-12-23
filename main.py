@@ -53,8 +53,14 @@ from memory.memory_manager import (
 from actions.file_processor import file_processor
 from actions.flight_finder     import flight_finder
 from actions.open_app          import open_app
+from actions.ai_chat_opener    import open_ai_chat
 from actions.weather_report    import weather_action
-from actions.send_message      import send_message
+from actions.send_message      import (
+    open_whatsapp_chat,
+    send_message,
+    share_whatsapp_link,
+    share_whatsapp_photo,
+)
 from actions.reminder          import reminder
 from actions.computer_settings import computer_settings
 from actions.screen_processor  import _capture_camera, _capture_screen
@@ -74,9 +80,19 @@ from actions.background_monitor import (
     add_monitor, remove_monitor, list_monitors, check_all as monitor_check_all,
 )
 from actions.web_search        import _news as _fetch_news_sync
-from memory.config_manager     import get_allowed_languages, get_brief_enabled, get_wake_enabled
+from memory.config_manager     import (
+    get_allowed_languages,
+    get_brief_enabled,
+    get_ptt_global_hotkey,
+    get_wake_enabled,
+    get_water_reminder_enabled,
+    save_water_reminder_enabled,
+)
+from memory.task_history       import record_task
 from core.plugin_loader        import discover_plugins
+from core.hotkeys              import GlobalPTTHotkey
 from core.wake_word            import LocalWakeEngine, WakeWordController
+from core.water_reminder       import WaterReminderScheduler
 from core.autostart            import SingleInstanceLock, focus_existing_window
 
 def get_base_dir():
@@ -173,6 +189,10 @@ TOOL_DECLARATIONS = [
                 "app_name": {
                     "type": "STRING",
                     "description": "Exact name of the application (e.g. 'WhatsApp', 'Chrome', 'Spotify')"
+                },
+                "force_new": {
+                    "type": "BOOLEAN",
+                    "description": "Optional: set true only if user explicitly asks for a new window or relaunch"
                 }
             },
             "required": ["app_name"]
@@ -232,6 +252,97 @@ TOOL_DECLARATIONS = [
                 "platform":     {"type": "STRING", "description": "Platform: WhatsApp, Telegram, etc."}
             },
             "required": ["receiver", "message_text", "platform"]
+        }
+    },
+    {
+        "name": "open_ai_chat",
+        "description": (
+            "Opens or focuses Gemini, ChatGPT, or Claude and optionally searches/jumps to a specific chat. "
+            "Use for English or Tamil requests like 'Open my Python chat in ChatGPT', 'Open Gemini', "
+            "or 'ஜெமினியில் என் சேட் ஓபன் பண்ணு'."
+        ),
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "app_name":        {"type": "STRING", "description": "AI app: gemini, chatgpt, or claude"},
+                "chat_name":       {"type": "STRING", "description": "Optional conversation/chat/notebook title to search in the sidebar"},
+                "paste_clipboard": {"type": "BOOLEAN", "description": "True to focus the prompt box and paste the current clipboard contents"},
+                "paste_text":      {"type": "STRING", "description": "Optional text to paste into the prompt box"}
+            },
+            "required": ["app_name"]
+        }
+    },
+    {
+        "name": "whatsapp_open_chat",
+        "description": (
+            "Opens a WhatsApp chat with a contact or group WITHOUT typing or sending any message. "
+            "Use for 'Open Rahul's chat on WhatsApp' or 'வாட்ஸ்அப்பில் ராகுல் சாட் ஓபன் பண்ணு'."
+        ),
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "receiver": {"type": "STRING", "description": "Contact or group name to open"}
+            },
+            "required": ["receiver"]
+        }
+    },
+    {
+        "name": "whatsapp_share_link",
+        "description": (
+            "Shares a link/URL on WhatsApp. ALWAYS ask for user confirmation before setting confirm=true."
+        ),
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "url":      {"type": "STRING", "description": "Link/URL to share"},
+                "receiver": {"type": "STRING", "description": "Optional contact or group name"},
+                "confirm":  {"type": "BOOLEAN", "description": "True only after explicit user confirmation"}
+            },
+            "required": ["url"]
+        }
+    },
+    {
+        "name": "whatsapp_share_photo",
+        "description": (
+            "Shares a local image file or the latest screenshot on WhatsApp. "
+            "ALWAYS ask for user confirmation before setting confirm=true."
+        ),
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "receiver":              {"type": "STRING", "description": "Optional contact or group name"},
+                "image_path":            {"type": "STRING", "description": "Optional local path to image file"},
+                "use_latest_screenshot": {"type": "BOOLEAN", "description": "True to share the most recent screenshot"},
+                "confirm":               {"type": "BOOLEAN", "description": "True only after explicit user confirmation"}
+            },
+            "required": []
+        }
+    },
+    {
+        "name": "water_reminder",
+        "description": (
+            "Turn on, turn off, or check the hourly water reminder (default 3600s / 1 hour). "
+            "Use for 'turn on water reminder', 'turn off water reminder', or 'தண்ணீர் நினைவூட்டல்'."
+        ),
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "status": {"type": "STRING", "description": "on | off | status"}
+            },
+            "required": ["status"]
+        }
+    },
+    {
+        "name": "set_island_size",
+        "description": (
+            "Switch the Dynamic Island HUD pill size between 'small', 'medium', and 'large'."
+        ),
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "mode": {"type": "STRING", "description": "small | medium | large"}
+            },
+            "required": ["mode"]
         }
     },
     {
@@ -656,6 +767,8 @@ class VISIONLive:
         self._ptt_rms_sum          = 0.0
         self._ptt_rms_max          = 0.0
         self._ptt_last_log_t       = 0.0
+        self._last_lang_drift_log  = 0.0
+        self._lang_drift_cooldown_s = 10.0
         self.ui.on_text_command   = self._on_text_command
         self.ui.on_remote_clicked = self._make_remote_key
         self.ui.on_interrupt      = self.interrupt
@@ -675,6 +788,26 @@ class VISIONLive:
             on_log=self._on_wake_log,
         )
         self._local_wake = LocalWakeEngine(self._wake)
+        self._global_ptt = GlobalPTTHotkey(
+            hotkey=get_ptt_global_hotkey(),
+            on_press=self.ui.trigger_ptt_press,
+            on_release=self.ui.trigger_ptt_release,
+            logger=lambda msg: (print(msg), self.ui.write_log(f"SYS: {msg}")),
+        )
+        if hasattr(self.ui, "set_global_ptt_hint"):
+            self.ui.set_global_ptt_hint(self._global_ptt.display)
+        self._global_ptt.start()
+        def _on_water_remind(msg: str) -> None:
+            self.ui.write_log(f"VISION: {msg}")
+            if hasattr(self.ui, "show_island_toast"):
+                self.ui.show_island_toast(msg)
+        self._water_reminder = WaterReminderScheduler(
+            interval_s=3600.0,
+            enabled=get_water_reminder_enabled(),
+            on_remind=_on_water_remind,
+            logger=lambda m: (print(m), self.ui.write_log(f"SYS: {m}")),
+        )
+        self._water_reminder.start()
         self._turn_done_event: asyncio.Event | None = None
         self._dashboard     = None
         self._briefing_sent    = False          # morning briefing fires once per process
@@ -771,7 +904,7 @@ class VISIONLive:
         self.set_speaking(False)
         if self._turn_done_event:
             self._turn_done_event.clear()
-        self.ui.write_log("SYS: Interrupted â€” listening...")
+        self.ui.write_log("SYS: Interrupted — listening...")
 
     def _on_wake_suppress(self, suppressed: bool) -> None:
         """Step 3 hook: temporarily suppress wake-word re-triggers while PTT is active."""
@@ -888,7 +1021,7 @@ class VISIONLive:
 
     def speak_error(self, tool_name: str, error: str):
         short = str(error)[:120]
-        self.ui.write_log(f"ERR: {tool_name} â€” {short}")
+        self.ui.write_log(f"ERR: {tool_name} — {short}")
         self.speak(f"Sir, {tool_name} encountered an error. {short}")
 
     def _build_config(self) -> types.LiveConnectConfig:
@@ -1010,6 +1143,53 @@ class VISIONLive:
                 r = await loop.run_in_executor(None, lambda: send_message(parameters=args, response=None, player=self.ui, session_memory=None))
                 result = r or f"Message sent to {args.get('receiver')}."
 
+            elif name == "open_ai_chat":
+                r = await loop.run_in_executor(
+                    None,
+                    lambda: open_ai_chat(
+                        app_name=str(args.get("app_name", "")),
+                        chat_name=str(args.get("chat_name", "")),
+                        parameters=args,
+                        player=self.ui,
+                    ),
+                )
+                result = r or "Done."
+
+            elif name == "whatsapp_open_chat":
+                r = await loop.run_in_executor(
+                    None,
+                    lambda: open_whatsapp_chat(
+                        receiver=str(args.get("receiver", "")),
+                        player=self.ui,
+                    ),
+                )
+                result = r or "Opened WhatsApp chat."
+
+            elif name == "whatsapp_share_link":
+                r = await loop.run_in_executor(
+                    None,
+                    lambda: share_whatsapp_link(
+                        url=str(args.get("url", "")),
+                        receiver=str(args.get("receiver", "")),
+                        confirm=bool(args.get("confirm", False)),
+                        player=self.ui,
+                    ),
+                )
+                result = r or "Done."
+
+            elif name == "whatsapp_share_photo":
+                r = await loop.run_in_executor(
+                    None,
+                    lambda: share_whatsapp_photo(
+                        receiver=str(args.get("receiver", "")),
+                        image_path=str(args.get("image_path", "")),
+                        use_latest_screenshot=bool(args.get("use_latest_screenshot", False)),
+                        confirm=bool(args.get("confirm", False)),
+                        player=self.ui,
+                    ),
+                )
+                result = r or "Done."
+
             elif name == "reminder":
                 r = await loop.run_in_executor(None, lambda: reminder(parameters=args, response=None, player=self.ui))
                 result = r or "Reminder set."
@@ -1080,7 +1260,7 @@ class VISIONLive:
                 _mode = args.get("mode", "search")
                 if r and not r.startswith("No results") and not r.startswith("Search failed"):
                     _query = args.get("query") or ", ".join(args.get("items", []))
-                    _label = f"{_mode.upper()} â€” {_query[:38]}" if _query else _mode.upper()
+                    _label = f"{_mode.upper()} — {_query[:38]}" if _query else _mode.upper()
                     self.ui.show_content(_label, r)
             elif name == "file_processor":
                 if not args.get("file_path") and self.ui.current_file:
@@ -1120,6 +1300,28 @@ class VISIONLive:
                 else:
                     result = "Specify action (add/remove/list) and a topic."
 
+            elif name == "water_reminder":
+                st = str(args.get("status", "status")).strip().lower()
+                if st in ("on", "enable", "enabled", "start"):
+                    self._water_reminder.set_enabled(True)
+                    save_water_reminder_enabled(True)
+                    result = "Hourly water reminder turned on (every 1 hour)."
+                elif st in ("off", "disable", "disabled", "stop"):
+                    self._water_reminder.set_enabled(False)
+                    save_water_reminder_enabled(False)
+                    result = "Hourly water reminder turned off."
+                else:
+                    snap = self._water_reminder.snapshot()
+                    result = f"Water reminder is {'ON' if snap['enabled'] else 'OFF'} (interval {int(snap['interval_s'])}s)."
+
+            elif name == "set_island_size":
+                mode = str(args.get("mode", "medium")).strip().lower()
+                if hasattr(self.ui, "set_island_mode"):
+                    resolved = self.ui.set_island_mode(mode)
+                    result = f"Dynamic Island set to {resolved} mode."
+                else:
+                    result = "Dynamic Island controls are unavailable."
+
             elif name == "shutdown_VISION":
                 self.ui.write_log("SYS: Shutdown requested.")
                 async def _do_shutdown():
@@ -1151,6 +1353,19 @@ class VISIONLive:
             result = f"Tool '{name}' failed: {e}"
             traceback.print_exc()
             self.speak_error(name, e)
+
+        # Persist Task History status ('Complete' / 'Not Complete')
+        try:
+            res_lc = str(result).strip().lower()
+            is_fail = (
+                res_lc.startswith(("tool '", "unknown tool", "unknown action", "error:", "failed", "could not"))
+                or "unavailable" in res_lc[:40]
+            )
+            record_task(name, "Not Complete" if is_fail else "Complete", detail=str(result)[:100])
+            if hasattr(self.ui, "refresh_task_history"):
+                self.ui.refresh_task_history()
+        except Exception:
+            pass
 
         if not self.ui.muted:
             self.ui.set_state("LISTENING")
@@ -1209,6 +1424,8 @@ class VISIONLive:
                     self._ptt_rms_sum += rms
                     if rms > self._ptt_rms_max:
                         self._ptt_rms_max = rms
+                    if hasattr(self.ui, "set_audio_level"):
+                        self.ui.set_audio_level(min(1.0, rms / 2800.0))
                     if ptt_ctrl is not None:
                         ptt_ctrl.record_frame(len(data))
                     now_t = time.monotonic()
@@ -1254,6 +1471,30 @@ class VISIONLive:
         except asyncio.QueueFull:
             pass
 
+    def _handle_disallowed_script_input(self, txt: str) -> bool:
+        """
+        Ignore Hindi/third-language transcripts and debounce [LANG] drift logs
+        (at most once per `_lang_drift_cooldown_s` seconds).
+        """
+        if not _has_disallowed_script(txt):
+            return False
+        now = time.monotonic()
+        if (now - self._last_lang_drift_log) >= self._lang_drift_cooldown_s:
+            self._last_lang_drift_log = now
+            print("[LANG] Disallowed script detected in input transcript; re-anchoring to English.")
+            self.ui.write_log("SYS: [LANG] Ignored non-EN/TA script drift — staying in English/Tamil.")
+            if self.session:
+                try:
+                    asyncio.create_task(
+                        self.session.send_client_content(
+                            turns={"parts": [{"text": "[LANGUAGE POLICY] The previous mic transcript looked like Hindi or another unsupported language due to noise. Do NOT reply in Hindi or any language other than English (default) or Tamil. Ask briefly in English to repeat if unclear."}]},
+                            turn_complete=False,
+                        )
+                    )
+                except Exception:
+                    pass
+        return True
+
     async def _receive_audio(self):
         print("[VISION] ðŸ‘‚ Recv started")
         out_buf, in_buf = [], []
@@ -1286,20 +1527,7 @@ class VISIONLive:
                         if sc.input_transcription and sc.input_transcription.text:
                             txt = _clean_transcript(sc.input_transcription.text)
                             if txt:
-                                if _has_disallowed_script(txt):
-                                    print(f"[LANG] Disallowed script detected in input transcript; re-anchoring to English.")
-                                    self.ui.write_log("SYS: [LANG] Ignored non-EN/TA script drift — staying in English/Tamil.")
-                                    if self.session:
-                                        try:
-                                            asyncio.create_task(
-                                                self.session.send_client_content(
-                                                    turns={"parts": [{"text": "[LANGUAGE POLICY] The previous mic transcript looked like Hindi or another unsupported language due to noise. Do NOT reply in Hindi or any language other than English (default) or Tamil. Ask briefly in English to repeat if unclear."}]},
-                                                    turn_complete=False,
-                                                )
-                                            )
-                                        except Exception:
-                                            pass
-                                else:
+                                if not self._handle_disallowed_script_input(txt):
                                     in_buf.append(txt)
                                 self._last_user_speech = time.monotonic()
                                 if self._wake.enabled:
@@ -1542,7 +1770,7 @@ class VISIONLive:
                 )
                 if not failed:
                     # Show on UI content panel immediately
-                    self.ui.show_content("NEWS â€” top world news today", news_text)
+                    self.ui.show_content("NEWS — top world news today", news_text)
 
                     p2 = (
                         f"[BRIEFING] Here are today's top news headlines:\n{news_text}\n\n"
@@ -1551,7 +1779,7 @@ class VISIONLive:
                     )
                 else:
                     self.ui.write_log(
-                        f"SYS: News unavailable â€” backend returned: {news_text[:120]!r}"
+                        f"SYS: News unavailable — backend returned: {news_text[:120]!r}"
                     )
                     p2 = (
                         "News headlines could not be fetched right now. "
@@ -1925,6 +2153,15 @@ def main(argv: list[str] | None = None):
                 asyncio.run(VISION.run())
             except KeyboardInterrupt:
                 print("\n[VISION] Shutting down...")
+            finally:
+                VISION._global_ptt.stop()
+                VISION._water_reminder.stop()
+                try:
+                    import plugins.whatsapp_monitor as _wm
+
+                    _wm.stop_monitoring()
+                except Exception:
+                    pass
 
         threading.Thread(target=runner, daemon=True).start()
         ui.root.mainloop()

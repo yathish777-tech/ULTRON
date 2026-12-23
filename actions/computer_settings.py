@@ -521,6 +521,17 @@ def brightness_down():
     return adjust_brightness(-10)["message"]
 
 
+def close_notepad():
+    try:
+        from actions.open_app import focus_existing_app_window
+
+        focus_existing_app_window("notepad")
+        time.sleep(0.15)
+    except Exception:
+        pass
+    close_window()
+
+
 def close_app():
     if _OS == "Darwin":
         pyautogui.hotkey("command", "q")
@@ -1014,6 +1025,8 @@ ACTION_MAP: dict[str, Any] = {
     "screen_off":                   sleep_display,
     "pause_video":                  pause_video,
     "play_pause":                   pause_video,
+    "close":                        close_window,
+    "close_notepad":                close_notepad,
     "close_app":                    close_app,
     "close_window":                 close_window,
     "full_screen":                  full_screen,
