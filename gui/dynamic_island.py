@@ -39,7 +39,7 @@ ISLAND_MODES: tuple[str, ...] = ("small", "medium", "large")
 _MODE_SIZES: dict[str, tuple[int, int]] = {
     "small": (156, 36),
     "medium": (438, 46),
-    "large": (472, 86),
+    "large": (472, 114),
 }
 
 
@@ -160,11 +160,14 @@ class DynamicIslandWidget(QWidget):
     mute_toggled = pyqtSignal()
     screenshot_requested = pyqtSignal()
     restore_requested = pyqtSignal()
+    work_modes_requested = pyqtSignal()
+    ambient_sound_requested = pyqtSignal(str)
     position_changed = pyqtSignal(int, int)
     mode_changed = pyqtSignal(str)
 
     _state_sig = pyqtSignal(str, bool, bool)
     _toast_sig = pyqtSignal(str)
+    _media_sig = pyqtSignal(str, bool)
 
     _SNAP_PX = 14
 
@@ -273,6 +276,59 @@ class DynamicIslandWidget(QWidget):
 
         outer.addWidget(self._detail_row)
 
+        # Now-Playing media strip (shown ONLY in 'large' mode, zero overhead otherwise)
+        self._media_row = QWidget()
+        media_lay = QHBoxLayout(self._media_row)
+        media_lay.setContentsMargins(2, 0, 2, 0)
+        media_lay.setSpacing(6)
+
+        self._track_lbl = QLabel("No media playing")
+        self._track_lbl.setFont(mono_font(7))
+        self._track_lbl.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+        media_lay.addWidget(self._track_lbl, stretch=1)
+
+        def _mbtn(text: str, tip: str, cmd: str) -> QPushButton:
+            b = QPushButton(text)
+            b.setFixedSize(26, 20)
+            b.setFont(ui_font(8, bold=True))
+            b.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            b.setCursor(Qt.CursorShape.PointingHandCursor)
+            b.setToolTip(tip)
+            b.clicked.connect(lambda: self._dispatch_media(cmd))
+            media_lay.addWidget(b)
+            return b
+
+        self._prev_btn = _mbtn("⏮", "Previous track", "prev")
+        self._play_btn = _mbtn("▶", "Play / Pause", "play_pause")
+        self._next_btn = _mbtn("⏭", "Next track", "next")
+
+        self._ambient_idx = 0
+        self._ambient_choices = ("off", "rain", "brown_noise", "lofi_hum")
+        self._ambient_btn = QPushButton("🔇")
+        self._ambient_btn.setFixedSize(26, 20)
+        self._ambient_btn.setFont(ui_font(8, bold=True))
+        self._ambient_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self._ambient_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._ambient_btn.setToolTip("Cycle ambient sound: Off / Rain / Brown Noise / Lo-Fi Hum")
+        self._ambient_btn.clicked.connect(self._cycle_ambient_sound)
+        media_lay.addWidget(self._ambient_btn)
+
+        self._modes_btn = QPushButton("MODES")
+        self._modes_btn.setFixedHeight(20)
+        self._modes_btn.setFont(mono_font(7, bold=True))
+        self._modes_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self._modes_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._modes_btn.setToolTip("Open Work Modes & Routines")
+        self._modes_btn.clicked.connect(self.work_modes_requested.emit)
+        detail_lay.addWidget(self._modes_btn)
+
+        outer.addWidget(self._media_row)
+
+        self._media_tmr = QTimer(self)
+        self._media_tmr.setInterval(2500)
+        self._media_tmr.timeout.connect(self._poll_now_playing)
+        self._media_sig.connect(self._apply_now_playing)
+
         self._state_sig.connect(self.set_state)
         self._toast_sig.connect(self.set_status_text)
 
@@ -302,8 +358,15 @@ class DynamicIslandWidget(QWidget):
         self._mute_btn.setVisible(not is_small)
         self._shot_btn.setVisible(not is_small)
         self._detail_row.setVisible(is_large)
+        self._media_row.setVisible(is_large)
         self._size_btn.setText({"small": "S", "medium": "M", "large": "L"}[norm])
         self._wave.setFixedSize(62 if is_small else 56, 20 if is_small else 22)
+        if is_large and self.isVisible():
+            if not self._media_tmr.isActive():
+                self._media_tmr.start()
+            self._poll_now_playing()
+        elif self._media_tmr.isActive():
+            self._media_tmr.stop()
 
         self.move(self.clamp_and_snap_pos(self.pos(), snap=False))
         self.update()
@@ -342,6 +405,11 @@ class DynamicIslandWidget(QWidget):
         self._size_btn.setStyleSheet(build_button_stylesheet(self._theme, "ghost", radius=12, padding="0"))
         self._expand_btn.setStyleSheet(build_button_stylesheet(self._theme, "ghost", radius=8, padding="0 6px"))
         self._status_lbl.setStyleSheet(f"color: {self._theme['TEXT_MED']}; background: transparent;")
+        self._track_lbl.setStyleSheet(f"color: {self._theme['PRI']}; background: transparent;")
+        m_css = build_button_stylesheet(self._theme, "utility", radius=6, padding="0")
+        for b in (self._prev_btn, self._play_btn, self._next_btn, self._ambient_btn):
+            b.setStyleSheet(m_css)
+        self._modes_btn.setStyleSheet(build_button_stylesheet(self._theme, "ghost", radius=8, padding="0 6px"))
         self._refresh_visuals()
         self.update()
 
@@ -492,6 +560,78 @@ class DynamicIslandWidget(QWidget):
         p.setPen(QPen(QColor(255, 255, 255, 26), 0.8))
         p.drawRoundedRect(inner, max(6.0, radius - 1.2), max(6.0, radius - 1.2))
 
+    def _poll_now_playing(self) -> None:
+        if self._mode != "large" or not self.isVisible():
+            return
+        import threading
+
+        def _worker() -> None:
+            try:
+                from actions.computer_settings import get_now_playing
+
+                info = get_now_playing()
+                title = str(info.get("title") or "").strip()
+                playing = bool(info.get("playing", False))
+                self._media_sig.emit(title, playing)
+            except Exception:
+                pass
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    def _apply_now_playing(self, title: str, playing: bool) -> None:
+        if title:
+            clipped = title if len(title) <= 34 else title[:32] + "…"
+            self._track_lbl.setText(f"♪ {clipped}")
+            self._track_lbl.setToolTip(title)
+        else:
+            self._track_lbl.setText("No media playing")
+            self._track_lbl.setToolTip("")
+        self._play_btn.setText("⏸" if playing else "▶")
+
+    def _cycle_ambient_sound(self) -> None:
+        self._ambient_idx = (self._ambient_idx + 1) % len(self._ambient_choices)
+        choice = self._ambient_choices[self._ambient_idx]
+        self.set_ambient_sound_label(choice)
+        self.ambient_sound_requested.emit(choice)
+
+    def set_ambient_sound_label(self, sound: str) -> None:
+        norm = (sound or "off").strip().lower()
+        glyphs = {"off": "🔇", "rain": "🌧", "brown_noise": "🌊", "lofi_hum": "🎧"}
+        self._ambient_btn.setText(glyphs.get(norm, "🔊"))
+        if norm in self._ambient_choices:
+            self._ambient_idx = self._ambient_choices.index(norm)
+
+    def _dispatch_media(self, command: str) -> None:
+        import threading
+
+        def _worker() -> None:
+            try:
+                from actions.computer_settings import media_next, media_play_pause, media_prev
+
+                if command == "prev":
+                    media_prev()
+                elif command == "next":
+                    media_next()
+                else:
+                    media_play_pause()
+            except Exception:
+                pass
+            self._poll_now_playing()
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    def showEvent(self, event) -> None:
+        if self._mode == "large" and not self._media_tmr.isActive():
+            self._media_tmr.start()
+        super().showEvent(event)
+
+    def hideEvent(self, event) -> None:
+        if self._media_tmr.isActive():
+            self._media_tmr.stop()
+        super().hideEvent(event)
+
     def closeEvent(self, event) -> None:
+        if self._media_tmr.isActive():
+            self._media_tmr.stop()
         self._wave.stop()
         super().closeEvent(event)

@@ -2744,6 +2744,14 @@ class MainWindow(QMainWindow):
         clips_btn.clicked.connect(self._open_clipboard_history)
         lay.addWidget(clips_btn)
 
+        modes_btn = QPushButton("⚡  WORK MODES")
+        modes_btn.setFixedHeight(26)
+        modes_btn.setFont(mono_font(7))
+        modes_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        modes_btn.setStyleSheet(btn_dim)
+        modes_btn.clicked.connect(self._open_work_modes)
+        lay.addWidget(modes_btn)
+
         self._util_island_btn = QPushButton("🏝  ISLAND: OFF")
         self._util_island_btn.setFixedHeight(26)
         self._util_island_btn.setFont(mono_font(7))
@@ -3129,6 +3137,8 @@ class MainWindow(QMainWindow):
         island.mute_toggled.connect(self._toggle_mute)
         island.screenshot_requested.connect(self._island_take_screenshot)
         island.restore_requested.connect(self._restore_from_tray)
+        island.work_modes_requested.connect(self._open_work_modes)
+        island.ambient_sound_requested.connect(self._on_ambient_sound_cycle)
         island.position_changed.connect(lambda x, y: save_dynamic_island_pos(x, y))
         island.mode_changed.connect(lambda m: save_dynamic_island_mode(m))
         island.set_state(
@@ -3152,6 +3162,35 @@ class MainWindow(QMainWindow):
         elif self._island is not None:
             self._island.hide()
         self._update_island_btn(self._island_enabled)
+
+    def _open_work_modes(self) -> None:
+        from gui.work_modes_panel import WorkModesDialog
+        from memory.work_modes import run_mode
+        import threading
+
+        def _exec(mode_name: str) -> None:
+            def _worker() -> None:
+                amb = getattr(self, "_ambient_player", None)
+                summary = run_mode(mode_name, ui=self._vision_ui_ref(), ambient_player=amb)
+                self._log.append_log(f"SYS: [MODE] {summary}")
+            threading.Thread(target=_worker, daemon=True).start()
+
+        dlg = WorkModesDialog(theme=_ACTIVE_THEME, on_run=_exec, parent=self)
+        dlg.show()
+        dlg.raise_()
+        dlg.activateWindow()
+        self._work_modes_dlg = dlg
+
+    def _on_ambient_sound_cycle(self, sound: str) -> None:
+        amb = getattr(self, "_ambient_player", None)
+        if amb is not None:
+            msg = amb.play(sound)
+            self._log.append_log(f"SYS: [AMBIENT] {msg}")
+            if self._island is not None:
+                self._island.show_toast_threadsafe(msg[:48])
+
+    def _vision_ui_ref(self):
+        return getattr(self, "_ui_facade", self)
 
     def _toggle_dynamic_island(self) -> None:
         self._set_dynamic_island_visible(not self._island_enabled, persist=True)
@@ -3671,6 +3710,7 @@ class VISIONUI:
         self._app = QApplication.instance() or QApplication(sys.argv)
         self._app.setStyle("Fusion")
         self._win = MainWindow(face_path)
+        self._win._ui_facade = self
         self._win.show()
         self.root = _RootShim(self._app)
 
@@ -3882,3 +3922,11 @@ class VISIONUI:
                 self._win._tasks_panel.update_history(hist)
         except Exception:
             pass
+
+    def set_ambient_player(self, player_obj) -> None:
+        """Attach the AmbientAudioPlayer so HUD/Island toggles control it."""
+        self._win._ambient_player = player_obj
+
+    def open_work_modes(self) -> None:
+        """Open the Work Modes & Routines editor dialog."""
+        self._win._open_work_modes()

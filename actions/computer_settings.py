@@ -649,8 +649,194 @@ def focus_search():
         pyautogui.hotkey("ctrl", "l")
 
 
-def pause_video():
-    pyautogui.press("space")
+VK_MEDIA_NEXT_TRACK = 0xB0
+VK_MEDIA_PREV_TRACK = 0xB1
+VK_MEDIA_PLAY_PAUSE = 0xB3
+_KEYEVENTF_KEYUP = 0x0002
+
+
+def _send_media_vk(vk_code: int) -> bool:
+    """Tier 1: Send a Windows Media Virtual Key (same session shown in Win + A)."""
+    if _OS != "Windows":
+        return False
+    try:
+        import ctypes
+
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        user32.keybd_event(int(vk_code), 0, 0, 0)
+        time.sleep(0.02)
+        user32.keybd_event(int(vk_code), 0, _KEYEVENTF_KEYUP, 0)
+        return True
+    except Exception as exc:
+        print(f"[Media] keybd_event failed (vk=0x{vk_code:02X}): {exc}")
+        return False
+
+
+def _winsdk_media_control(command: str) -> tuple[bool, str]:
+    """Tier 2: Toggle/skip active media session via WinRT GSMTC (if winsdk is installed)."""
+    try:
+        import asyncio
+        from winsdk.windows.media.control import (  # type: ignore
+            GlobalSystemMediaTransportControlsSessionManager as MediaManager,
+        )
+    except Exception:
+        return False, "winsdk unavailable"
+
+    async def _run():
+        mgr = await MediaManager.request_async()
+        session = mgr.get_current_session()
+        if session is None:
+            return False, "no active media session"
+        title = ""
+        try:
+            props = await session.try_get_media_properties_async()
+            title = (getattr(props, "title", "") or "").strip()
+        except Exception:
+            pass
+
+        if command == "play_pause":
+            ok = bool(await session.try_toggle_play_pause_async())
+            verb = "Toggled playback"
+        elif command == "next":
+            ok = bool(await session.try_skip_next_async())
+            verb = "Skipped to next track"
+        else:
+            ok = bool(await session.try_skip_previous_async())
+            verb = "Went to previous track"
+
+        label = f"{verb} for '{title}'." if title else f"{verb}."
+        return ok, label
+
+    try:
+        loop = asyncio.new_event_loop()
+        try:
+            return loop.run_until_complete(_run())
+        finally:
+            loop.close()
+    except Exception as exc:
+        return False, f"GSMTC error: {exc}"
+
+
+def _quick_settings_media_click(command: str) -> tuple[bool, str]:
+    """Tier 3: Open Win + A Quick Settings, click the media card button via UIA, and close."""
+    if _OS != "Windows":
+        return False, "Windows only"
+    try:
+        import uiautomation as auto  # type: ignore
+    except Exception:
+        return False, "uiautomation unavailable"
+
+    target_words = {
+        "play_pause": ("pause", "play"),
+        "next": ("next",),
+        "prev": ("previous", "prev"),
+    }.get(command, ("pause", "play"))
+
+    try:
+        pyautogui.hotkey("win", "a")
+        time.sleep(0.45)
+        win = auto.GetForegroundControl()
+        if win is None:
+            pyautogui.press("escape")
+            return False, "Quick Settings window not found"
+        for ctrl, _depth in auto.WalkControl(win, includeTop=False, maxDepth=14):
+            if getattr(ctrl, "ControlTypeName", "") != "ButtonControl":
+                continue
+            name = (getattr(ctrl, "Name", "") or "").strip()
+            nl = name.lower()
+            if any(w == nl or w in nl for w in target_words):
+                ctrl.Click(simulateMove=False)
+                time.sleep(0.15)
+                pyautogui.press("escape")
+                return True, f"Clicked '{name}' in Win+A media card."
+        pyautogui.press("escape")
+        return False, "media control button not found in Win+A"
+    except Exception as exc:
+        try:
+            pyautogui.press("escape")
+        except Exception:
+            pass
+        return False, f"Win+A fallback error: {exc}"
+
+
+def _dispatch_media(command: str, vk_code: int, ok_msg: str) -> str:
+    # Tier 1: Instant hardware/global media virtual key (no UI flash)
+    if _send_media_vk(vk_code):
+        return ok_msg
+    # Tier 2: WinRT GSMTC session manager
+    ok2, detail2 = _winsdk_media_control(command)
+    if ok2:
+        return detail2
+    # Tier 3: Win + A Quick Settings UIA fallback
+    ok3, detail3 = _quick_settings_media_click(command)
+    if ok3:
+        return detail3
+    return f"Could not control media ({detail2}; {detail3})."
+
+
+def media_play_pause() -> str:
+    """Pause or resume the active Windows media session (YouTube, Spotify, etc.)."""
+    return _dispatch_media("play_pause", VK_MEDIA_PLAY_PAUSE, "Toggled media play/pause.")
+
+
+def media_next() -> str:
+    """Skip to the next track/video in the active Windows media session."""
+    return _dispatch_media("next", VK_MEDIA_NEXT_TRACK, "Skipped to next track.")
+
+
+def media_prev() -> str:
+    """Go back to the previous track/video in the active Windows media session."""
+    return _dispatch_media("prev", VK_MEDIA_PREV_TRACK, "Returned to previous track.")
+
+
+def get_now_playing() -> dict[str, object]:
+    """
+    Read the active Windows media session title, artist, and playing state via WinRT SMTC.
+    Returns `{"title": str, "artist": str, "playing": bool, "available": bool}`.
+    """
+    empty: dict[str, object] = {"title": "", "artist": "", "playing": False, "available": False}
+    try:
+        import asyncio
+        from winsdk.windows.media.control import (  # type: ignore
+            GlobalSystemMediaTransportControlsSessionManager as MediaManager,
+            GlobalSystemMediaTransportControlsSessionPlaybackStatus as PlaybackStatus,
+        )
+    except Exception:
+        return empty
+
+    async def _query() -> dict[str, object]:
+        mgr = await MediaManager.request_async()
+        session = mgr.get_current_session()
+        if session is None:
+            return empty
+        title = ""
+        artist = ""
+        try:
+            props = await session.try_get_media_properties_async()
+            title = (getattr(props, "title", "") or "").strip()
+            artist = (getattr(props, "artist", "") or "").strip()
+        except Exception:
+            pass
+        playing = False
+        try:
+            info = session.get_playback_info()
+            playing = info.playback_status == PlaybackStatus.PLAYING
+        except Exception:
+            pass
+        return {"title": title, "artist": artist, "playing": playing, "available": True}
+
+    try:
+        loop = asyncio.new_event_loop()
+        try:
+            return loop.run_until_complete(_query())
+        finally:
+            loop.close()
+    except Exception:
+        return empty
+
+
+def pause_video() -> str:
+    return media_play_pause()
 
 
 def refresh_page():
@@ -960,6 +1146,271 @@ def dark_mode():
             print(f"[Settings] dark_mode Linux failed: {e}")
 
 
+def _record_radio_task(task: str, ok: bool, detail: str) -> None:
+    try:
+        from memory.task_history import record_task
+
+        record_task(task, "Complete" if ok else "Not Complete", detail=detail[:100])
+    except Exception:
+        pass
+
+
+def _winsdk_radio_control(kind_name: str, turn_on: Optional[bool] = None) -> tuple[bool, str]:
+    """Query or toggle Wi-Fi / Bluetooth via WinRT Windows.Devices.Radios.Radio."""
+    if _OS != "Windows":
+        return False, "WinRT radios are only available on Windows."
+    try:
+        import asyncio
+        from winsdk.windows.devices.radios import (  # type: ignore
+            Radio,
+            RadioAccessStatus,
+            RadioKind,
+            RadioState,
+        )
+    except Exception as exc:
+        return False, f"winsdk radio API unavailable ({exc})"
+
+    target_kind = RadioKind.WIFI if kind_name == "wifi" else RadioKind.BLUETOOTH
+
+    async def _run() -> tuple[bool, str]:
+        if turn_on is not None:
+            access = await Radio.request_access_async()
+            if access != RadioAccessStatus.ALLOWED:
+                return False, f"Windows denied {kind_name} radio access ({access})."
+        radios = await Radio.get_radios_async()
+        matched = [r for r in radios if r.kind == target_kind]
+        if not matched:
+            return False, f"No {kind_name} radio adapter found."
+        if turn_on is None:
+            states = [str(r.state).split(".")[-1].upper() for r in matched]
+            is_on = any(r.state == RadioState.ON for r in matched)
+            return True, f"{kind_name.capitalize()} is {'ON' if is_on else 'OFF'} ({', '.join(states)})."
+        desired = RadioState.ON if turn_on else RadioState.OFF
+        results = []
+        for r in matched:
+            res = await r.set_state_async(desired)
+            results.append(res)
+        if any(res == RadioAccessStatus.ALLOWED for res in results):
+            return True, f"{kind_name.capitalize()} turned {'ON' if turn_on else 'OFF'}."
+        return False, f"Windows denied toggling {kind_name} ({results[0]})."
+
+    try:
+        loop = asyncio.new_event_loop()
+        try:
+            return loop.run_until_complete(_run())
+        finally:
+            loop.close()
+    except Exception as exc:
+        return False, f"WinRT {kind_name} error: {exc}"
+
+
+def wifi_status() -> str:
+    """Return current Wi-Fi state, connected SSID, and signal strength."""
+    if _OS == "Windows":
+        try:
+            proc = subprocess.run(
+                ["netsh", "wlan", "show", "interfaces"],
+                capture_output=True,
+                text=True,
+                timeout=8,
+                **_WIN_HIDE,
+            )
+            out = (proc.stdout or "").strip()
+            state = ""
+            ssid = ""
+            signal = ""
+            for line in out.splitlines():
+                if ":" not in line:
+                    continue
+                k, v = line.split(":", 1)
+                kl = k.strip().lower()
+                val = v.strip()
+                if kl == "state" and not state:
+                    state = val
+                elif kl == "ssid" and not ssid:
+                    ssid = val
+                elif kl == "signal" and not signal:
+                    signal = val
+            if ssid:
+                msg = f"Wi-Fi is connected to '{ssid}'" + (f" ({signal} signal)." if signal else ".")
+                _record_radio_task("wifi_status", True, msg)
+                return msg
+            if state:
+                msg = f"Wi-Fi state: {state}."
+                _record_radio_task("wifi_status", True, msg)
+                return msg
+        except Exception as exc:
+            _record_radio_task("wifi_status", False, str(exc))
+            return f"Could not check Wi-Fi status: {exc}"
+        ok, detail = _winsdk_radio_control("wifi", None)
+        _record_radio_task("wifi_status", ok, detail)
+        return detail
+    if _OS == "Darwin":
+        iface = _get_macos_wifi_interface()
+        r = subprocess.run(["networksetup", "-getairportpower", iface], capture_output=True, text=True)
+        return r.stdout.strip() or "Unknown Wi-Fi status."
+    r = subprocess.run(["nmcli", "radio", "wifi"], capture_output=True, text=True)
+    return f"Wi-Fi radio: {r.stdout.strip() or 'unknown'}."
+
+
+def wifi_on() -> str:
+    if _OS == "Windows":
+        ok, detail = _winsdk_radio_control("wifi", True)
+        if ok:
+            _record_radio_task("wifi_on", True, detail)
+            return detail
+        try:
+            proc = subprocess.run(
+                ["netsh", "interface", "set", "interface", "name=Wi-Fi", "admin=enable"],
+                capture_output=True,
+                text=True,
+                timeout=8,
+                **_WIN_HIDE,
+            )
+            if proc.returncode == 0:
+                msg = "Wi-Fi turned ON."
+                _record_radio_task("wifi_on", True, msg)
+                return msg
+            err = (proc.stderr or proc.stdout or detail).strip()
+            msg = f"Could not turn on Wi-Fi (may need administrator permission): {err}"
+            _record_radio_task("wifi_on", False, msg)
+            return msg
+        except Exception as exc:
+            msg = f"Could not turn on Wi-Fi: {exc}"
+            _record_radio_task("wifi_on", False, msg)
+            return msg
+    toggle_wifi()
+    return "Toggled Wi-Fi."
+
+
+def wifi_off() -> str:
+    if _OS == "Windows":
+        ok, detail = _winsdk_radio_control("wifi", False)
+        if ok:
+            _record_radio_task("wifi_off", True, detail)
+            return detail
+        try:
+            proc = subprocess.run(
+                ["netsh", "interface", "set", "interface", "name=Wi-Fi", "admin=disable"],
+                capture_output=True,
+                text=True,
+                timeout=8,
+                **_WIN_HIDE,
+            )
+            if proc.returncode == 0:
+                msg = "Wi-Fi turned OFF."
+                _record_radio_task("wifi_off", True, msg)
+                return msg
+            err = (proc.stderr or proc.stdout or detail).strip()
+            msg = f"Could not turn off Wi-Fi (may need administrator permission): {err}"
+            _record_radio_task("wifi_off", False, msg)
+            return msg
+        except Exception as exc:
+            msg = f"Could not turn off Wi-Fi: {exc}"
+            _record_radio_task("wifi_off", False, msg)
+            return msg
+    toggle_wifi()
+    return "Toggled Wi-Fi."
+
+
+def bluetooth_status() -> str:
+    if _OS == "Windows":
+        ok, detail = _winsdk_radio_control("bluetooth", None)
+        if ok:
+            _record_radio_task("bluetooth_status", True, detail)
+            return detail
+        try:
+            proc = subprocess.run(
+                [
+                    "powershell",
+                    "-NoProfile",
+                    "-Command",
+                    "Get-PnpDevice -Class Bluetooth | Select-Object -First 3 -ExpandProperty Status",
+                ],
+                capture_output=True,
+                text=True,
+                timeout=8,
+                **_WIN_HIDE,
+            )
+            out = (proc.stdout or "").strip().replace("\n", ", ")
+            msg = f"Bluetooth adapter status: {out}" if out else f"Bluetooth status unavailable ({detail})."
+            _record_radio_task("bluetooth_status", bool(out), msg)
+            return msg
+        except Exception as exc:
+            msg = f"Could not check Bluetooth status: {exc}"
+            _record_radio_task("bluetooth_status", False, msg)
+            return msg
+    return "Bluetooth status check is only supported on Windows."
+
+
+def bluetooth_on() -> str:
+    if _OS == "Windows":
+        ok, detail = _winsdk_radio_control("bluetooth", True)
+        if ok:
+            _record_radio_task("bluetooth_on", True, detail)
+            return detail
+        try:
+            proc = subprocess.run(
+                [
+                    "powershell",
+                    "-NoProfile",
+                    "-Command",
+                    "Get-PnpDevice -Class Bluetooth -FriendlyName '*Radio*' | Enable-PnpDevice -Confirm:$false",
+                ],
+                capture_output=True,
+                text=True,
+                timeout=10,
+                **_WIN_HIDE,
+            )
+            if proc.returncode == 0:
+                msg = "Bluetooth turned ON."
+                _record_radio_task("bluetooth_on", True, msg)
+                return msg
+            err = (proc.stderr or proc.stdout or detail).strip()
+            msg = f"Could not turn on Bluetooth (Windows denied radio/admin access): {err}"
+            _record_radio_task("bluetooth_on", False, msg)
+            return msg
+        except Exception as exc:
+            msg = f"Could not turn on Bluetooth: {exc}"
+            _record_radio_task("bluetooth_on", False, msg)
+            return msg
+    return "Bluetooth toggle is only supported on Windows."
+
+
+def bluetooth_off() -> str:
+    if _OS == "Windows":
+        ok, detail = _winsdk_radio_control("bluetooth", False)
+        if ok:
+            _record_radio_task("bluetooth_off", True, detail)
+            return detail
+        try:
+            proc = subprocess.run(
+                [
+                    "powershell",
+                    "-NoProfile",
+                    "-Command",
+                    "Get-PnpDevice -Class Bluetooth -FriendlyName '*Radio*' | Disable-PnpDevice -Confirm:$false",
+                ],
+                capture_output=True,
+                text=True,
+                timeout=10,
+                **_WIN_HIDE,
+            )
+            if proc.returncode == 0:
+                msg = "Bluetooth turned OFF."
+                _record_radio_task("bluetooth_off", True, msg)
+                return msg
+            err = (proc.stderr or proc.stdout or detail).strip()
+            msg = f"Could not turn off Bluetooth (Windows denied radio/admin access): {err}"
+            _record_radio_task("bluetooth_off", False, msg)
+            return msg
+        except Exception as exc:
+            msg = f"Could not turn off Bluetooth: {exc}"
+            _record_radio_task("bluetooth_off", False, msg)
+            return msg
+    return "Bluetooth toggle is only supported on Windows."
+
+
 def toggle_wifi():
     if _OS == "Darwin":
         iface = _get_macos_wifi_interface()
@@ -1023,8 +1474,18 @@ ACTION_MAP: dict[str, Any] = {
     "brightness_down":              brightness_down,
     "sleep_display":                sleep_display,
     "screen_off":                   sleep_display,
-    "pause_video":                  pause_video,
-    "play_pause":                   pause_video,
+    "media_play_pause":             media_play_pause,
+    "pause_media":                  media_play_pause,
+    "resume_media":                 media_play_pause,
+    "pause_video":                  media_play_pause,
+    "pause_song":                   media_play_pause,
+    "play_pause":                   media_play_pause,
+    "media_next":                   media_next,
+    "next_track":                   media_next,
+    "next_song":                    media_next,
+    "media_prev":                   media_prev,
+    "previous_track":               media_prev,
+    "previous_song":                media_prev,
     "close":                        close_window,
     "close_notepad":                close_notepad,
     "close_app":                    close_app,
@@ -1073,6 +1534,12 @@ ACTION_MAP: dict[str, Any] = {
     "open_run":                     open_run,
     "dark_mode":                    dark_mode,
     "toggle_wifi":                  toggle_wifi,
+    "wifi_status":                  wifi_status,
+    "wifi_on":                      wifi_on,
+    "wifi_off":                     wifi_off,
+    "bluetooth_status":             bluetooth_status,
+    "bluetooth_on":                 bluetooth_on,
+    "bluetooth_off":                bluetooth_off,
     "restart":                      restart_computer,
     "shutdown":                     shutdown_computer,
 }
