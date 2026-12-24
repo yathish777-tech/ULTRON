@@ -24,8 +24,8 @@ def _get_screenshots() -> Path:
         return resolve_screenshot_dir()
     except Exception:
         if _OS == "Windows":
-            cand = Path(r"C:\Users\YATHISH\OneDrive\Pictures\Screenshots")
-            if cand.exists() or Path(r"C:\Users\YATHISH").exists():
+            cand = Path.home() / "OneDrive" / "Pictures" / "Screenshots"
+            if cand.exists() or Path.home().exists():
                 return cand
         return Path.home() / "Pictures" / "Screenshots"
 
@@ -37,7 +37,7 @@ def _get_safe_roots() -> list[Path]:
     except Exception:
         pass
     if _OS == "Windows":
-        roots.append(Path(r"C:\Users\YATHISH\OneDrive\Pictures\Screenshots"))
+        roots.append(Path.home() / "OneDrive" / "Pictures" / "Screenshots")
     return roots
 
 

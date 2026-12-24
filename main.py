@@ -67,6 +67,10 @@ from actions.screen_processor  import _capture_camera, _capture_screen
 from actions.screenshot        import screenshot_action
 from actions.vscode_launcher   import open_folder_in_vscode
 from actions.clipboard_transform import transform_clipboard
+from actions.screen_doctor     import analyze_active_screen
+from actions.git_copilot       import git_repo_status
+from actions.app_volume        import list_audio_apps, mute_app, set_app_volume
+from actions.doc_reader        import read_document
 from actions.youtube_video     import youtube_video
 from actions.desktop           import desktop_control
 from actions.browser_control   import browser_control
@@ -84,7 +88,10 @@ from actions.background_monitor import (
 from actions.web_search        import _news as _fetch_news_sync
 from memory.config_manager     import (
     get_allowed_languages,
+    get_assistant_name,
     get_brief_enabled,
+    get_gemini_key,
+    get_owner_name,
     get_ptt_global_hotkey,
     get_wake_enabled,
     get_water_reminder_enabled,
@@ -104,7 +111,15 @@ from core.wake_word            import LocalWakeEngine, WakeWordController
 from core.water_reminder       import DEFAULT_WATER_INTERVAL_S, WaterReminderScheduler
 from core.reminder_scheduler   import ReminderScheduler
 from core.ambient_audio        import AmbientAudioPlayer
+from core.task_watcher         import TaskWatcher
 from memory.work_modes         import list_modes, run_mode
+from memory.workspace_snapshots import (
+    delete_snapshot,
+    get_snapshot,
+    list_snapshots,
+    restore_snapshot,
+    save_snapshot,
+)
 from core.autostart            import SingleInstanceLock, focus_existing_window
 
 def get_base_dir():
@@ -122,8 +137,10 @@ RECEIVE_SAMPLE_RATE = 24000
 CHUNK_SIZE          = 1024
 
 def _get_api_key() -> str:
-    with open(API_CONFIG_PATH, "r", encoding="utf-8") as f:
-        return json.load(f)["gemini_api_key"]
+    key = get_gemini_key()
+    if key:
+        return key
+    raise RuntimeError("Gemini API key is not configured.")
 
 
 def _load_system_prompt() -> str:
@@ -454,6 +471,104 @@ TOOL_DECLARATIONS = [
                 "volume": {"type": "NUMBER", "description": "Optional volume from 0.0 to 1.0"}
             },
             "required": []
+        }
+    },
+    {
+        "name": "screen_doctor",
+        "description": (
+            "Capture the active foreground window (or full screen) and diagnose visible errors, code, "
+            "stack traces, or browser/terminal content with Gemini. Optionally copies any suggested code "
+            "fix/command straight to the clipboard. Triggers: 'what's on my screen', 'read this error', "
+            "'explain this screen', 'screen-la enna error'."
+        ),
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "question": {"type": "STRING",  "description": "Optional question in English or Tamil"},
+                "copy_fix": {"type": "BOOLEAN", "description": "Force copying suggested fix/answer to clipboard (default false)"}
+            },
+            "required": []
+        }
+    },
+    {
+        "name": "git_copilot",
+        "description": (
+            "Inspect a local Git repository read-only (default D:\\VISION\\VISION or active VS Code/terminal workspace). "
+            "Supports status, diff_stat, recent_commits, and branch."
+        ),
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "repo_path": {"type": "STRING", "description": "Optional repo path (default: active workspace or D:\\VISION\\VISION)"},
+                "action":    {"type": "STRING", "description": "status | diff_stat | recent_commits | branch (default: status)"}
+            },
+            "required": []
+        }
+    },
+    {
+        "name": "app_volume",
+        "description": (
+            "Control individual Windows app audio volumes without changing master system volume. "
+            "Matches partially: 'chrome', 'edge', 'youtube', 'whatsapp', 'spotify', 'vscode'."
+        ),
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "action":        {"type": "STRING",  "description": "list | set | mute | unmute"},
+                "app_name":      {"type": "STRING",  "description": "App name (e.g. 'chrome', 'youtube', 'whatsapp', 'spotify')"},
+                "level_percent": {"type": "INTEGER", "description": "Volume 0-100 for action='set'"}
+            },
+            "required": ["action"]
+        }
+    },
+    {
+        "name": "workspace_snapshot",
+        "description": (
+            "End-of-day brain dump & context restore: save open windows, last 3 clipboard items, and a voice note; "
+            "list/get/delete snapshots; or restore a saved snapshot off the UI thread with a spoken recap."
+        ),
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "action": {"type": "STRING", "description": "save | list | get | restore | delete"},
+                "name":   {"type": "STRING", "description": "Snapshot name (e.g. 'evening', 'thrisus-qa')"},
+                "note":   {"type": "STRING", "description": "Optional note describing where you left off"}
+            },
+            "required": ["action"]
+        }
+    },
+    {
+        "name": "doc_reader",
+        "description": (
+            "Read and summarize (or answer questions about) a PDF, TXT, or MD document. "
+            "If file_path is omitted, auto-picks the most recently downloaded PDF/TXT/MD file. "
+            "Triggers: 'summarize the PDF I just downloaded', 'read this document', 'intha PDF explain pannu'."
+        ),
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "file_path": {"type": "STRING", "description": "Optional full path to PDF/TXT/MD file"},
+                "question":  {"type": "STRING", "description": "Optional question (default: 3-bullet TL;DR summary)"}
+            },
+            "required": []
+        }
+    },
+    {
+        "name": "task_watcher",
+        "description": (
+            "Watch a folder until it stops changing size (e.g. Downloads) or watch a process until it exits, "
+            "then toast + announce completion proactively (even if mic is muted)."
+        ),
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "action":         {"type": "STRING", "description": "watch_folder | watch_process | list | cancel"},
+                "target":         {"type": "STRING", "description": "Folder path, process name, or PID"},
+                "label":          {"type": "STRING", "description": "Short label for announcement"},
+                "stable_seconds": {"type": "NUMBER", "description": "Seconds unchanged before folder is considered done (default 10)"},
+                "watch_id":       {"type": "STRING", "description": "Watch ID for action='cancel'"}
+            },
+            "required": ["action"]
         }
     },
     {
@@ -893,6 +1008,9 @@ class VISIONLive:
         self.ui.on_ptt_end        = self._on_ptt_end
         self.ui.on_wake_suppress  = self._on_wake_suppress
         self.ui.on_wake_toggle    = self._on_wake_toggle
+        self.ui.on_identity_updated = self._on_identity_updated
+        self._asst_name = get_assistant_name()
+        self._owner_name = get_owner_name()
         self._wake = WakeWordController(
             enabled=get_wake_enabled(),
             post_speech_cooldown_s=1.5,
@@ -954,6 +1072,28 @@ class VISIONLive:
             self.ui.set_ambient_player(self._ambient)
         self._clipboard_watcher = ClipboardWatcher(interval_s=1.5)
         self._clipboard_watcher.start()
+        self._pending_watch_alerts: list[str] = []
+        self._watch_alert_lock = threading.Lock()
+        def _on_watch_complete(label: str, msg: str) -> None:
+            self.ui.write_log(f"VISION: {msg}")
+            if hasattr(self.ui, "show_island_toast"):
+                self.ui.show_island_toast(msg[:56])
+            # Speak even when mic is muted; queue only during active PTT
+            if self._ptt_active:
+                with self._watch_alert_lock:
+                    self._pending_watch_alerts.append(msg)
+            else:
+                say_fn = getattr(self.ui, "request_say", None)
+                if callable(say_fn):
+                    try:
+                        say_fn(f"Say aloud briefly right now in English (do not call any tool): {msg}")
+                    except Exception:
+                        pass
+        self._task_watcher = TaskWatcher(
+            on_complete=_on_watch_complete,
+            logger=lambda m: (print(m), self.ui.write_log(f"SYS: {m}")),
+        )
+        self._task_watcher.start()
         self._turn_done_event: asyncio.Event | None = None
         self._dashboard     = None
         self._briefing_sent    = False          # morning briefing fires once per process
@@ -1118,6 +1258,28 @@ class VISIONLive:
         print(msg)
         self.ui.write_log(f"SYS: {msg}")
 
+    def _on_identity_updated(self, assistant_name: str, owner_name: str) -> None:
+        """Apply live name updates from CUSTOMISE ASSISTANT / first-time setup."""
+        self._asst_name = (assistant_name or "VISION").strip() or "VISION"
+        self._owner_name = (owner_name or "User").strip() or "User"
+        loop = getattr(self, "_loop", None)
+        if loop and self.session:
+            notice = (
+                f"[IDENTITY UPDATE] Your assistant name is now '{self._asst_name}'. "
+                f"From now on, always address the user as '{self._owner_name}'. "
+                "Do not read this tag aloud."
+            )
+            try:
+                asyncio.run_coroutine_threadsafe(
+                    self.session.send_client_content(
+                        turns={"parts": [{"text": notice}]},
+                        turn_complete=False,
+                    ),
+                    loop,
+                )
+            except Exception:
+                pass
+
     def _on_wake_toggle(self, enabled: bool) -> None:
         self._wake.set_enabled(enabled)
         if not self.ui.muted and not self._is_speaking and not self._ptt_active:
@@ -1210,6 +1372,17 @@ class VISIONLive:
         """Called after tail drain completes: close PTT audio gate cleanly."""
         self._ptt_active = False
         print(f"[PTT] PTT_END muted={self.ui.muted}")
+        if hasattr(self, "_pending_watch_alerts"):
+            with self._watch_alert_lock:
+                queued = list(self._pending_watch_alerts)
+                self._pending_watch_alerts.clear()
+            say_fn = getattr(self.ui, "request_say", None)
+            if callable(say_fn):
+                for alert_msg in queued:
+                    try:
+                        say_fn(f"Say aloud briefly right now in English (do not call any tool): {alert_msg}")
+                    except Exception:
+                        pass
 
     def speak(self, text: str):
         if not self._loop or not self.session:
@@ -1248,14 +1421,10 @@ class VISIONLive:
     def _build_config(self) -> types.LiveConnectConfig:
         from datetime import datetime
 
-        # Load customization from config
-        try:
-            _cfg = json.loads(open(API_CONFIG_PATH, encoding="utf-8").read())
-            self._asst_name = (_cfg.get("assistant_name") or "VISION").strip()
-            _user_name = (_cfg.get("user_name") or "").strip()
-        except Exception:
-            self._asst_name = "VISION"
-            _user_name = ""
+        # Load customization from single source of truth
+        self._asst_name = get_assistant_name()
+        self._owner_name = get_owner_name()
+        _user_name = self._owner_name
 
         memory     = load_memory()
         mem_str    = format_memory_for_prompt(memory)
@@ -1662,6 +1831,121 @@ class VISIONLive:
                 if snd is not None and str(snd).strip():
                     parts.append(self._ambient.play(str(snd)))
                 result = " ".join(parts) if parts else f"Ambient sound is '{self._ambient.current_sound}'."
+
+            elif name == "screen_doctor":
+                q = args.get("question")
+                cf = bool(args.get("copy_fix", False))
+                result = await loop.run_in_executor(
+                    None,
+                    lambda: analyze_active_screen(question=q, copy_fix=cf, player=self.ui),
+                )
+
+            elif name == "git_copilot":
+                rp = args.get("repo_path")
+                act = str(args.get("action", "status") or "status").strip()
+                result = await loop.run_in_executor(
+                    None,
+                    lambda: git_repo_status(repo_path=rp, action=act, player=self.ui),
+                )
+
+            elif name == "app_volume":
+                act = str(args.get("action", "list") or "list").strip().lower()
+                aname = str(args.get("app_name", "") or "").strip()
+                if act == "list":
+                    apps = await loop.run_in_executor(None, list_audio_apps)
+                    if not apps:
+                        result = "No active application audio sessions found."
+                    else:
+                        result = "Active audio apps: " + ", ".join(
+                            f"{a['name']} {a['volume_percent']}%{' (muted)' if a['muted'] else ''}" for a in apps[:10]
+                        ) + "."
+                elif act == "set":
+                    lvl = args.get("level_percent", 50)
+                    result = await loop.run_in_executor(
+                        None,
+                        lambda: set_app_volume(aname, lvl, player=self.ui),
+                    )
+                elif act == "mute":
+                    result = await loop.run_in_executor(
+                        None,
+                        lambda: mute_app(aname, mute=True, player=self.ui),
+                    )
+                elif act == "unmute":
+                    result = await loop.run_in_executor(
+                        None,
+                        lambda: mute_app(aname, mute=False, player=self.ui),
+                    )
+                else:
+                    result = f"Unknown app_volume action: '{act}'."
+
+            elif name == "workspace_snapshot":
+                act = str(args.get("action", "list") or "list").strip().lower()
+                sname = str(args.get("name", "") or "").strip()
+                snote = str(args.get("note", "") or "").strip()
+                if act == "save":
+                    if not sname:
+                        result = "Please provide a name for the workspace snapshot."
+                    else:
+                        snap = await loop.run_in_executor(
+                            None,
+                            lambda: save_snapshot(sname, note=snote, player=self.ui),
+                        )
+                        result = f"Saved snapshot '{snap['name']}' with {len(snap['windows'])} open window(s) and {len(snap['clipboard'])} clipboard item(s)."
+                elif act == "list":
+                    snaps = await loop.run_in_executor(None, list_snapshots)
+                    result = (
+                        "Saved snapshots: " + ", ".join(f"{s['name']} ({s['timestamp']})" for s in snaps[:8])
+                        if snaps
+                        else "No workspace snapshots saved yet."
+                    )
+                elif act == "get":
+                    snap = await loop.run_in_executor(None, lambda: get_snapshot(sname))
+                    result = (
+                        f"Snapshot '{snap['name']}' ({snap['timestamp']}): {len(snap['windows'])} window(s), note='{snap.get('note', '')}'."
+                        if snap
+                        else f"Workspace snapshot '{sname}' not found."
+                    )
+                elif act == "restore":
+                    result = await loop.run_in_executor(
+                        None,
+                        lambda: restore_snapshot(sname, player=self.ui, async_restore=True),
+                    )
+                elif act == "delete":
+                    ok = await loop.run_in_executor(None, lambda: delete_snapshot(sname))
+                    result = f"Deleted snapshot '{sname}'." if ok else f"Workspace snapshot '{sname}' not found."
+                else:
+                    result = f"Unknown workspace_snapshot action: '{act}'."
+
+            elif name == "doc_reader":
+                fp = args.get("file_path")
+                q = args.get("question")
+                result = await loop.run_in_executor(
+                    None,
+                    lambda: read_document(file_path=fp, question=q, player=self.ui),
+                )
+
+            elif name == "task_watcher":
+                act = str(args.get("action", "list") or "list").strip().lower()
+                tgt = str(args.get("target", "") or "").strip()
+                lbl = str(args.get("label", "") or "").strip()
+                if act == "watch_folder":
+                    ss = float(args.get("stable_seconds", 10.0) or 10.0)
+                    w = self._task_watcher.watch_folder_stable(tgt, label=lbl, stable_seconds=ss)
+                    result = f"Watching folder '{w['label']}' until stable for {int(ss)}s (id={w['id']})."
+                elif act == "watch_process":
+                    w = self._task_watcher.watch_process_exit(tgt, label=lbl)
+                    result = f"Watching process '{w['label']}' until exit (id={w['id']})."
+                elif act == "cancel":
+                    wid = str(args.get("watch_id", tgt) or "").strip()
+                    ok = self._task_watcher.cancel_watch(wid)
+                    result = f"Cancelled watch {wid}." if ok else f"Watch '{wid}' not found."
+                else:
+                    ws = self._task_watcher.list_watches()
+                    result = (
+                        "Active watches: " + "; ".join(f"{w['label']} ({w['kind']}, id={w['id']})" for w in ws)
+                        if ws
+                        else "No active watches."
+                    )
 
             elif name == "shutdown_VISION":
                 self.ui.write_log("SYS: Shutdown requested.")
@@ -2500,6 +2784,7 @@ def main(argv: list[str] | None = None):
                 VISION._reminder_scheduler.stop()
                 VISION._ambient.stop()
                 VISION._clipboard_watcher.stop()
+                VISION._task_watcher.stop()
                 try:
                     import plugins.whatsapp_monitor as _wm
 

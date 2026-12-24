@@ -50,7 +50,7 @@ def parse_folder_entry(token: str) -> Optional[dict[str, str]]:
     """
     Parse a VS Code folder entry without splitting Windows drive paths on ':'.
     - `D:\\VISION\\VISION` -> {"root_hint": "", "folder": "D:\\VISION\\VISION"}
-    - `"C:\\Users\\YATHISH\\OneDrive\\Desktop\\3MAN\\Thrisus"` -> {"root_hint": "", "folder": "C:\\Users\\..."}
+    - `"C:\\Users\\You\\OneDrive\\Desktop\\Projects\\App"` -> {"root_hint": "", "folder": "C:\\Users\\..."}
     - `desktop:3MAN` -> {"root_hint": "desktop", "folder": "3MAN"}
     - `3MAN` -> {"root_hint": "", "folder": "3MAN"}
     """

@@ -754,9 +754,9 @@ class _CameraPreview(QWidget):
 
 
 class SetupOverlay(QWidget):
-    """Initial Gemini API key & OS configuration overlay."""
+    """First-time-only Name, Gemini API key, and OS setup overlay."""
 
-    done = pyqtSignal(str, str)
+    done = pyqtSignal(str, str, str)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -767,8 +767,8 @@ class SetupOverlay(QWidget):
         self._sel_os = detected
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(30, 22, 30, 22)
-        layout.setSpacing(8)
+        layout.setContentsMargins(30, 20, 30, 20)
+        layout.setSpacing(7)
 
         def _lbl(txt, font_size=9, bold=False, color=C.PRI, align=Qt.AlignmentFlag.AlignCenter):
             w = QLabel(txt)
@@ -777,25 +777,42 @@ class SetupOverlay(QWidget):
             w.setStyleSheet(f"color: {color}; background: transparent;")
             return w
 
-        layout.addWidget(_lbl("◈  INITIALISATION REQUIRED", 13, True))
-        layout.addWidget(_lbl("Configure VISION Neuron Systems before boot.", 9, color=C.TEXT_MED))
-        layout.addSpacing(6)
+        layout.addWidget(_lbl("◈  FIRST-TIME SETUP", 13, True))
+        layout.addWidget(_lbl("Shown once only — saved locally and never committed to Git.", 8, color=C.TEXT_MED))
+        layout.addSpacing(4)
 
         sep = QFrame()
         sep.setFrameShape(QFrame.Shape.HLine)
         sep.setStyleSheet(f"color: {C.BORDER};")
         layout.addWidget(sep)
-        layout.addSpacing(4)
 
-        layout.addWidget(_lbl("GEMINI API KEY", 8, True, C.TEXT_DIM, Qt.AlignmentFlag.AlignLeft))
+        layout.addWidget(_lbl("YOUR NAME (OWNER / USER NAME)", 8, True, C.TEXT_DIM, Qt.AlignmentFlag.AlignLeft))
+        self._owner_input = QLineEdit()
+        self._owner_input.setPlaceholderText("e.g. Alex (can be changed anytime in Settings)")
+        self._owner_input.setFont(mono_font(10))
+        self._owner_input.setFixedHeight(32)
+        self._owner_input.setStyleSheet(build_input_stylesheet(_ACTIVE_THEME))
+        layout.addWidget(self._owner_input)
+
+        layout.addSpacing(2)
+        layout.addWidget(_lbl("GOOGLE AI STUDIO GEMINI API KEY", 8, True, C.TEXT_DIM, Qt.AlignmentFlag.AlignLeft))
         self._key_input = QLineEdit()
         self._key_input.setEchoMode(QLineEdit.EchoMode.Password)
         self._key_input.setPlaceholderText("AIza…")
         self._key_input.setFont(mono_font(10))
-        self._key_input.setFixedHeight(34)
+        self._key_input.setFixedHeight(32)
         self._key_input.setStyleSheet(build_input_stylesheet(_ACTIVE_THEME))
         layout.addWidget(self._key_input)
-        layout.addSpacing(10)
+
+        link_lbl = QLabel(
+            'Get a free key: <a style="color:#22d3ee;" href="https://aistudio.google.com/apikey">'
+            "https://aistudio.google.com/apikey</a>"
+        )
+        link_lbl.setOpenExternalLinks(True)
+        link_lbl.setFont(mono_font(7))
+        link_lbl.setStyleSheet(f"color: {C.TEXT_DIM}; background: transparent;")
+        layout.addWidget(link_lbl)
+        layout.addSpacing(4)
 
         sep2 = QFrame()
         sep2.setFrameShape(QFrame.Shape.HLine)
@@ -848,13 +865,14 @@ class SetupOverlay(QWidget):
 
     def _submit(self) -> None:
         key = self._key_input.text().strip()
+        owner = self._owner_input.text().strip() or "User"
         if not key:
             self._key_input.setStyleSheet(
                 build_input_stylesheet(_ACTIVE_THEME)
                 + f" QLineEdit {{ border: 1px solid {C.RED}; }}"
             )
             return
-        self.done.emit(key, self._sel_os)
+        self.done.emit(key, self._sel_os, owner)
 
 
 class HueWheel(QWidget):
@@ -983,7 +1001,7 @@ class CustomizeOverlay(QWidget):
         lay.addSpacing(4)
         lay.addWidget(_lbl("OWNER / USER NAME", 8, True, C.TEXT_DIM, Qt.AlignmentFlag.AlignLeft))
         self._user_input = QLineEdit(user_name)
-        self._user_input.setPlaceholderText("e.g. Yathish (leave blank for auto)")
+        self._user_input.setPlaceholderText("e.g. Alex (leave blank for User)")
         self._user_input.setFont(mono_font(10))
         self._user_input.setFixedHeight(32)
         self._user_input.setStyleSheet(_fs)
@@ -1733,6 +1751,7 @@ class MainWindow(QMainWindow):
         self.on_ptt_end = None
         self.on_wake_suppress = None
         self.on_wake_toggle = None
+        self.on_identity_updated = None
         self.get_plugins = None
         self._muted = False
         self._raw_state = "STANDBY"
@@ -2926,10 +2945,16 @@ class MainWindow(QMainWindow):
 
         lay.addStretch()
 
-        hint = QLabel("[F4] Mute · [ESC] Interrupt · [F11] Full · YATHISH")
-        hint.setFont(mono_font(7))
-        hint.setStyleSheet(f"color: {C.TEXT_DIM}; background: transparent;")
-        lay.addWidget(hint)
+        try:
+            from memory.config_manager import get_owner_name
+
+            _owner_disp = get_owner_name().upper()
+        except Exception:
+            _owner_disp = "USER"
+        self._footer_hint = QLabel(f"[F4] Mute · [ESC] Interrupt · [F11] Full · {_owner_disp}")
+        self._footer_hint.setFont(mono_font(7))
+        self._footer_hint.setStyleSheet(f"color: {C.TEXT_DIM}; background: transparent;")
+        lay.addWidget(self._footer_hint)
         return w
 
     def _on_file_selected(self, path: str) -> None:
@@ -3391,17 +3416,29 @@ class MainWindow(QMainWindow):
                     pass
 
         try:
+            clean_owner = user_name.strip()
             data = _read_full_config()
             data["assistant_name"] = self._assistant_name
-            data["user_name"] = user_name.strip()
+            data["user_name"] = clean_owner
             if ui_color:
                 data["ui_color"] = ui_color.strip().lower()
             API_FILE.write_text(json.dumps(data, indent=4), encoding="utf-8")
-            self._log.append_log(f"SYS: Identity updated — {display}")
+            self._update_footer_owner(clean_owner or "User")
+            if callable(self.on_identity_updated):
+                try:
+                    self.on_identity_updated(self._assistant_name, clean_owner or "User")
+                except Exception:
+                    pass
+            self._log.append_log(f"SYS: Identity updated — {display} / {clean_owner or 'User'}")
             if color_changed:
                 self._log.append_log(f"SYS: UI colour applied — {ui_color}")
         except Exception as e:
             self._log.append_log(f"ERR: Config save failed — {e}")
+
+    def _update_footer_owner(self, owner_name: str) -> None:
+        if hasattr(self, "_footer_hint"):
+            clean = (owner_name or "User").strip() or "User"
+            self._footer_hint.setText(f"[F4] Mute · [ESC] Interrupt · [F11] Full · {clean.upper()}")
 
     def _open_plugin_manager(self) -> None:
         plugins = self.get_plugins() if self.get_plugins else []
@@ -3609,18 +3646,23 @@ class MainWindow(QMainWindow):
             self._island.set_state(state, muted=self._muted, speaking=speaking)
 
     def _check_config(self) -> bool:
-        if not API_FILE.exists():
-            return False
         try:
-            d = json.loads(API_FILE.read_text(encoding="utf-8"))
-            return bool(d.get("gemini_api_key")) and bool(d.get("os_system"))
+            from memory.config_manager import needs_first_time_setup
+
+            return not needs_first_time_setup()
         except Exception:
-            return False
+            if not API_FILE.exists():
+                return False
+            try:
+                d = json.loads(API_FILE.read_text(encoding="utf-8"))
+                return bool(d.get("gemini_api_key"))
+            except Exception:
+                return False
 
     def _show_setup(self) -> None:
         ov = SetupOverlay(self.centralWidget())
         cw = self.centralWidget()
-        ow, oh = 460, 390
+        ow, oh = 470, 445
         ov.setGeometry((cw.width() - ow) // 2, (cw.height() - oh) // 2, ow, oh)
         ov.done.connect(self._on_setup_done)
         ov.show()
@@ -3698,19 +3740,30 @@ class MainWindow(QMainWindow):
         if self._island is not None:
             self._island.apply_theme(theme)
 
-    def _on_setup_done(self, key: str, os_name: str) -> None:
+    def _on_setup_done(self, key: str, os_name: str, owner_name: str = "User") -> None:
         os.makedirs(CONFIG_DIR, exist_ok=True)
         existing = _read_full_config()
-        existing["gemini_api_key"] = key
+        clean_owner = (owner_name or "User").strip() or "User"
+        existing["gemini_api_key"] = key.strip()
         existing["os_system"] = os_name
+        existing["user_name"] = clean_owner
+        existing.setdefault("assistant_name", "VISION")
         API_FILE.write_text(json.dumps(existing, indent=4), encoding="utf-8")
         self._ready = True
         if self._overlay:
             self._overlay.hide()
             self._overlay = None
+        self._update_footer_owner(clean_owner)
+        if callable(self.on_identity_updated):
+            try:
+                self.on_identity_updated(existing.get("assistant_name", "VISION") or "VISION", clean_owner)
+            except Exception:
+                pass
         self._apply_state("LISTENING")
         self._assistant_name = existing.get("assistant_name", "VISION") or "VISION"
-        self._log.append_log(f"SYS: Initialised. OS={os_name.upper()}. {self._assistant_name} online.")
+        self._log.append_log(
+            f"SYS: Initialised. OS={os_name.upper()}. Owner={clean_owner}. {self._assistant_name} online."
+        )
 
 
 class _RootShim:

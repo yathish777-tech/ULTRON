@@ -1,7 +1,7 @@
 """
 Timestamped PNG screenshot capture for VISION (fullscreen, monitor, or region).
 
-Default save location: C:\\Users\\YATHISH\\OneDrive\\Pictures\\Screenshots
+Default save location: %USERPROFILE%\\OneDrive\\Pictures\\Screenshots (auto-created, fallback to ~/Pictures/Screenshots).
 Configurable via `VISION_SCREENSHOT_DIR` env var or `screenshot_dir` in
 `config/api_keys.json`, with safe fallbacks to ~/Pictures/Screenshots and
 `<repo>/screenshots` if OneDrive is unavailable.
@@ -19,7 +19,7 @@ import sys
 from typing import Any, Optional
 
 _OS = platform.system()
-DEFAULT_ONEDRIVE_SCREENSHOTS = Path(r"C:\Users\YATHISH\OneDrive\Pictures\Screenshots")
+DEFAULT_ONEDRIVE_SCREENSHOTS = Path.home() / "OneDrive" / "Pictures" / "Screenshots"
 
 
 def _base_dir() -> Path:
@@ -48,7 +48,7 @@ def resolve_screenshot_dir(override_dir: Optional[str | Path] = None) -> Path:
       1. Explicit `override_dir` argument
       2. `VISION_SCREENSHOT_DIR` environment variable
       3. `screenshot_dir` in `config/api_keys.json`
-      4. `C:\\Users\\YATHISH\\OneDrive\\Pictures\\Screenshots` (on Windows)
+      4. `~/OneDrive/Pictures/Screenshots` (on Windows)
       5. `~/OneDrive/Pictures/Screenshots` -> `~/Pictures/Screenshots` -> `<repo>/screenshots`
     """
     candidates: list[Path] = []

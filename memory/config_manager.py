@@ -1,4 +1,5 @@
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -44,21 +45,46 @@ def load_api_keys() -> dict:
         return {}
 
 def get_gemini_key() -> str | None:
-    return load_api_keys().get("gemini_api_key")
+    """Return Gemini API key from GEMINI_API_KEY env var or local gitignored config/api_keys.json."""
+    env_key = os.environ.get("GEMINI_API_KEY", "").strip()
+    if env_key and env_key != "YOUR_GEMINI_API_KEY_HERE":
+        return env_key
+    raw = str(load_api_keys().get("gemini_api_key", "") or "").strip()
+    if raw and raw != "YOUR_GEMINI_API_KEY_HERE":
+        return raw
+    return None
 
 def is_configured() -> bool:
     key = get_gemini_key()
     return bool(key and len(key) > 15)
 
 
+def needs_first_time_setup() -> bool:
+    """Return True only when no valid Gemini API key is configured anywhere."""
+    return not is_configured()
+
+
 def get_assistant_name() -> str:
     """Return the configured assistant name, or 'VISION' if not set."""
-    return load_api_keys().get("assistant_name", "VISION") or "VISION"
+    return (load_api_keys().get("assistant_name") or "VISION").strip() or "VISION"
 
 
 def get_user_name() -> str:
-    """Return the configured user name for addressing."""
-    return load_api_keys().get("user_name", "")
+    """Return the configured user name for addressing (raw, may be empty)."""
+    return str(load_api_keys().get("user_name", "") or "").strip()
+
+
+def get_owner_name(default: str = "User") -> str:
+    """
+    Single source of truth for the owner/user display and speech name.
+    Reads VISION_OWNER_NAME env var or `user_name` saved by CUSTOMISE ASSISTANT /
+    first-time setup, defaulting to `default` ('User') only when unset.
+    """
+    env_name = os.environ.get("VISION_OWNER_NAME", "").strip()
+    if env_name:
+        return env_name
+    saved = get_user_name()
+    return saved if saved else default
 
 
 def save_assistant_config(assistant_name: str, user_name: str) -> None:
