@@ -235,19 +235,27 @@ def should_report_message(
     return True
 
 
-def _owner_name() -> str:
+def _assistant_and_owner_names() -> tuple[str, str]:
     try:
-        from memory.config_manager import get_owner_name
+        from memory.config_manager import get_assistant_name, get_owner_name
 
-        return get_owner_name()
+        return get_assistant_name() or "VISION", get_owner_name() or "User"
     except Exception:
-        return "User"
+        return "VISION", "User"
+
+
+def _owner_name() -> str:
+    return _assistant_and_owner_names()[1]
 
 
 def _generate_dynamic_reply(sender: str, message: str) -> str:
-    owner = _owner_name()
+    assistant_name, owner = _assistant_and_owner_names()
+    fallback = (
+        f"I am {assistant_name}, {owner}'s personal AI Assistant, "
+        f"he is busy right now, he will contact you later."
+    )
     if not _GENAI_AVAILABLE:
-        return f"Hello, I am VISION, {owner}'s AI assistant. Currently busy, I will pass along your message."
+        return fallback
 
     try:
         config_path = Path(__file__).resolve().parent.parent / "config" / "api_keys.json"
@@ -258,16 +266,21 @@ def _generate_dynamic_reply(sender: str, message: str) -> str:
 
         client = genai.Client(api_key=api_key)
         prompt = (
-            f"You are VISION, {owner}'s personal AI assistant. {owner} is currently busy working. "
+            f"You are {assistant_name}, {owner}'s personal AI Assistant. {owner} is currently busy right now. "
             f"You received a WhatsApp message from '{sender}' which says: '{message}'. "
-            f"Write a short, natural, and polite reply on {owner}'s behalf in English. "
-            f"Keep it under 2 sentences. Reply directly as VISION."
+            f"Reply in concise third-person assistant format in English, starting with: "
+            f"\"I am {assistant_name}, {owner}'s personal AI Assistant, he is busy right now, he will contact you later.\" "
+            f"NEVER use first-person phrasing like \"I'm busy right now... - Your Vision Personal Assistant\". "
+            f"Keep it to 1 sentence."
         )
-        response = client.models.generate_content(model="gemini-2.5-flash", contents=prompt)
-        return (response.text or "").strip()
+        response = client.models.generate_content(model="gemini-3.5-flash-lite", contents=prompt)
+        text = (response.text or "").strip()
+        if not text or "your vision personal assistant" in text.lower():
+            return fallback
+        return text
     except Exception as exc:
         print(f"[WhatsApp Monitor] AI generation failed: {exc}")
-        return f"Hello, I am VISION. {owner} is currently busy, but I will convey your message."
+        return fallback
 
 
 async def _check_toast_access() -> tuple[bool, str]:

@@ -71,6 +71,9 @@ from actions.screen_doctor     import analyze_active_screen
 from actions.git_copilot       import git_repo_status
 from actions.app_volume        import list_audio_apps, mute_app, set_app_volume
 from actions.doc_reader        import read_document
+from actions.dev_relay         import relay_to_vscode
+from actions.sign_off          import run_sign_off
+from gui.telemetry_panels      import format_storage_summary
 from actions.youtube_video     import youtube_video
 from actions.desktop           import desktop_control
 from actions.browser_control   import browser_control
@@ -210,7 +213,8 @@ TOOL_DECLARATIONS = [
         "description": (
             "Opens any application on the computer. "
             "Use this whenever the user asks to open, launch, or start any app, "
-            "website, or program. Always call this tool â€” never just say you opened it."
+            "website, or program. Always call this tool — never just say you opened it. "
+            "WAIT for the tool return value before saying 'Opened <app>'; briefly tell the user whether it focused an existing window, opened silently, or failed."
         ),
         "parameters": {
             "type": "OBJECT",
@@ -272,12 +276,21 @@ TOOL_DECLARATIONS = [
     },
     {
         "name": "send_message",
-        "description": "Sends a text message via WhatsApp, Telegram, or other messaging platform.",
+        "description": (
+            "Sends a text message via WhatsApp, Telegram, or other messaging platform. "
+            "NEVER pass spoken command wrappers ('kita sola sonna', 'kitta solla sonna', 'ku message pannu', "
+            "'ku sollu', 'tell X that', 'send to X saying') inside message_text. "
+            "Clean/translate the message body into concise English unless explicitly asked to send in Tamil. "
+            "For busy / contact-later messages, ALWAYS use third-person assistant format: "
+            "\"I am {assistant_name}, {owner_name}'s personal AI Assistant, he is busy right now, he will contact you after 1hr.\" "
+            "(or 'later.' if no timeframe is given) — NEVER first-person \"I'm busy right now... - Your Vision Personal Assistant\". "
+            "WAIT for the tool return value before saying 'Message sent'; report the actual failure if it returned an error."
+        ),
         "parameters": {
             "type": "OBJECT",
             "properties": {
                 "receiver":     {"type": "STRING", "description": "Recipient contact name"},
-                "message_text": {"type": "STRING", "description": "The message to send"},
+                "message_text": {"type": "STRING", "description": "Clean composed message (no spoken command wrapper)"},
                 "platform":     {"type": "STRING", "description": "Platform: WhatsApp, Telegram, etc."}
             },
             "required": ["receiver", "message_text", "platform"]
@@ -569,6 +582,70 @@ TOOL_DECLARATIONS = [
                 "watch_id":       {"type": "STRING", "description": "Watch ID for action='cancel'"}
             },
             "required": ["action"]
+        }
+    },
+    {
+        "name": "storage_status",
+        "description": (
+            "Check live disk storage capacity and free space across all mounted drives or a specific drive letter. "
+            "Triggers in English & Tamil: 'check my storage', 'how much space is left on C drive', "
+            "'D drive-la evlo space irukku'."
+        ),
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "drive": {"type": "STRING", "description": "Optional drive letter (e.g. 'C', 'D:') or volume label"}
+            },
+            "required": []
+        }
+    },
+    {
+        "name": "dev_relay",
+        "description": (
+            "Grab a prompt or terminal command from Gemini, Claude, ChatGPT, or clipboard history and paste it "
+            "into VS Code Antigravity or Integrated Terminal. Triggers: "
+            "'take the prompt from Gemini and paste in Antigravity', "
+            "'copy the terminal command from Claude and paste in VS Code terminal', "
+            "'paste clipboard #2 in terminal', "
+            "'Gemini-la irukkura prompt-a eduthu Antigravity-la paste pannu', "
+            "'Claude command-a VS Code terminal-la paste pannu', 'Antigravity-la paste panni send pannu'. "
+            "WAIT for the tool return value before saying 'Pasted' — never claim submitted/run unless confirmed."
+        ),
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "source":          {"type": "STRING",  "description": "auto | gemini | claude | chatgpt | clipboard (default: auto)"},
+                "target":          {"type": "STRING",  "description": "antigravity | terminal (default: antigravity)"},
+                "kind":            {"type": "STRING",  "description": "auto | prompt | command (default: auto)"},
+                "query":           {"type": "STRING",  "description": "Optional heading/phrase to scroll into view via Ctrl+F before copying (e.g. 'Silent App Launch')"},
+                "clipboard_index": {"type": "INTEGER", "description": "Optional 1-based clipboard history index"},
+                "auto_submit":     {"type": "BOOLEAN", "description": "True ONLY if user explicitly asks to send/submit the Antigravity prompt (default: false)"},
+                "auto_run":        {"type": "BOOLEAN", "description": "True ONLY if user explicitly asks to execute/run the terminal command (default: false)"}
+            },
+            "required": []
+        }
+    },
+    {
+        "name": "sign_off",
+        "description": (
+            "Execute or preview the full sign-off routine: gracefully close open user apps and browser tabs, "
+            "turn off Bluetooth, turn off Wi-Fi, open the native Windows 'Shut Down Windows' dialog for manual "
+            "Enter/OK (NEVER auto-shuts down), and close VISION cleanly. "
+            "Triggers in English & Tamil/Tanglish: '<owner> signing off', 'sign off now', 'shut down routine', "
+            "'wrap up and sign off', 'naa sign off panren', 'sign off pannu'. "
+            "Set dry_run=true for preview requests ('preview sign off', 'dry run sign off', 'what would sign off close'). "
+            "Do NOT trigger on casual 'bye', 'good night', or 'see you'. "
+            "NEVER claim the PC has already shut down — the Shut Down Windows dialog waits for manual Enter."
+        ),
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "dry_run": {
+                    "type": "BOOLEAN",
+                    "description": "True to preview windows and steps without closing anything or turning off radios (default: false)"
+                }
+            },
+            "required": []
         }
     },
     {
@@ -1947,6 +2024,86 @@ class VISIONLive:
                         else "No active watches."
                     )
 
+            elif name == "storage_status":
+                drv = args.get("drive")
+                result = await loop.run_in_executor(
+                    None,
+                    lambda: format_storage_summary(drive=drv),
+                )
+
+            elif name == "dev_relay":
+                src = str(args.get("source", "auto") or "auto")
+                tgt = str(args.get("target", "antigravity") or "antigravity")
+                knd = str(args.get("kind", "auto") or "auto")
+                qry = str(args.get("query", "") or "")
+                cidx_raw = args.get("clipboard_index")
+                cidx = int(cidx_raw) if cidx_raw is not None and str(cidx_raw).isdigit() else None
+                a_sub = bool(args.get("auto_submit", False))
+                a_run = bool(args.get("auto_run", False))
+                result = await loop.run_in_executor(
+                    None,
+                    lambda: relay_to_vscode(
+                        source=src,
+                        target=tgt,
+                        kind=knd,
+                        query=qry,
+                        clipboard_index=cidx,
+                        auto_submit=a_sub,
+                        auto_run=a_run,
+                        player=self.ui,
+                    ),
+                )
+
+            elif name == "sign_off":
+                dry_run = bool(args.get("dry_run", False))
+                if dry_run:
+                    result = await loop.run_in_executor(
+                        None,
+                        lambda: run_sign_off(dry_run=True, player=self.ui),
+                    )
+                else:
+                    owner_name = get_owner_name()
+                    assistant_name = get_assistant_name()
+
+                    def _qt_clean_quit() -> None:
+                        try:
+                            from PyQt6.QtCore import QMetaObject, Qt, QThread
+                            from PyQt6.QtWidgets import QApplication
+                        except Exception:
+                            return
+                        app = getattr(self.ui, "_app", None) or QApplication.instance()
+                        win = getattr(self.ui, "_win", None)
+                        if app is None:
+                            return
+                        if QThread.currentThread() == app.thread():
+                            if win is not None:
+                                win.close()
+                            app.quit()
+                            return
+                        if win is not None:
+                            QMetaObject.invokeMethod(
+                                win, "close", Qt.ConnectionType.QueuedConnection
+                            )
+                        QMetaObject.invokeMethod(
+                            app, "quit", Qt.ConnectionType.QueuedConnection
+                        )
+
+                    threading.Thread(
+                        target=run_sign_off,
+                        kwargs={
+                            "dry_run": False,
+                            "quit_callback": _qt_clean_quit,
+                            "player": self.ui,
+                        },
+                        daemon=True,
+                        name="vision-sign-off",
+                    ).start()
+                    result = (
+                        f"Signing off now, {owner_name} — closing open apps and tabs, "
+                        f"turning off Bluetooth and Wi-Fi, opening the Shut Down Windows dialog "
+                        f"for your manual Enter, and closing {assistant_name}."
+                    )
+
             elif name == "shutdown_VISION":
                 self.ui.write_log("SYS: Shutdown requested.")
                 async def _do_shutdown():
@@ -2446,7 +2603,7 @@ class VISIONLive:
             client = _genai.Client(api_key=_get_api_key())
             resp   = await asyncio.to_thread(
                 client.models.generate_content,
-                model="gemini-flash-latest",
+                model="gemini-3.5-flash-lite",
                 contents=prompt,
             )
             summary = (resp.text or "").strip()

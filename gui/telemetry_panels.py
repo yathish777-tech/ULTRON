@@ -16,6 +16,9 @@ from collections import deque
 import ctypes
 from pathlib import Path
 import platform
+import shutil
+import subprocess
+import sys
 import threading
 import time
 from typing import Any
@@ -35,6 +38,7 @@ from PyQt6.QtWidgets import (
     QGridLayout,
     QHBoxLayout,
     QLabel,
+    QScrollArea,
     QSizePolicy,
     QVBoxLayout,
     QWidget,
@@ -44,6 +48,7 @@ from .neuron_theme import (
     NEURON_THEME,
     build_gauge_palette,
     build_panel_stylesheet,
+    build_scrollbar_stylesheet,
     mono_font,
     qcol,
     ui_font,
@@ -158,8 +163,230 @@ def _probe_open_windows(max_items: int = 12) -> list[str] | None:
     return None
 
 
+_WIN_DRIVE_TYPE_MAP = {
+    2: "Removable",
+    3: "Fixed",
+    4: "Network",
+    5: "Optical",
+}
+_DRIVE_TYPE_ORDER = {"Fixed": 0, "Removable": 1, "Network": 2, "Optical": 3}
+
+
+def format_size_gb(gb: float) -> str:
+    """Format a size given in GB cleanly, switching to TB at >= 1000 GB."""
+    val = max(0.0, float(gb))
+    if val >= 1000.0:
+        return f"{val / 1024.0:.2f} TB"
+    return f"{val:.1f} GB"
+
+
+def _win_volume_info(mount: str) -> tuple[str, str]:
+    """Return `(volume_label, fs_type)` on Windows using 64-bit safe ctypes."""
+    if _OS != "Windows":
+        return "", ""
+    try:
+        from ctypes import wintypes
+
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.GetVolumeInformationW.argtypes = [
+            wintypes.LPCWSTR,
+            wintypes.LPWSTR,
+            wintypes.DWORD,
+            ctypes.POINTER(wintypes.DWORD),
+            ctypes.POINTER(wintypes.DWORD),
+            ctypes.POINTER(wintypes.DWORD),
+            wintypes.LPWSTR,
+            wintypes.DWORD,
+        ]
+        kernel32.GetVolumeInformationW.restype = wintypes.BOOL
+        vol_buf = ctypes.create_unicode_buffer(261)
+        fs_buf = ctypes.create_unicode_buffer(261)
+        ok = kernel32.GetVolumeInformationW(
+            mount, vol_buf, 261, None, None, None, fs_buf, 261
+        )
+        if ok:
+            return (vol_buf.value or "").strip(), (fs_buf.value or "").strip()
+    except Exception:
+        pass
+    return "", ""
+
+
+def _win_drive_type(mount: str) -> str:
+    if _OS != "Windows":
+        return "Fixed"
+    try:
+        from ctypes import wintypes
+
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.GetDriveTypeW.argtypes = [wintypes.LPCWSTR]
+        kernel32.GetDriveTypeW.restype = wintypes.UINT
+        code = int(kernel32.GetDriveTypeW(mount))
+        return _WIN_DRIVE_TYPE_MAP.get(code, "Fixed")
+    except Exception:
+        return "Fixed"
+
+
+def _win_logical_mounts() -> list[str]:
+    if _OS != "Windows":
+        return ["/"]
+    try:
+        from ctypes import wintypes
+
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.GetLogicalDriveStringsW.argtypes = [wintypes.DWORD, wintypes.LPWSTR]
+        kernel32.GetLogicalDriveStringsW.restype = wintypes.DWORD
+        buf = ctypes.create_unicode_buffer(512)
+        n = int(kernel32.GetLogicalDriveStringsW(512, buf))
+        if n > 0:
+            raw = buf[:n]
+            return [s for s in raw.split("\x00") if s]
+    except Exception:
+        pass
+    return []
+
+
+def collect_storage_drives(include_network: bool = False) -> list[dict[str, Any]]:
+    """
+    Safely discover mounted drives and collect capacity/usage telemetry.
+    Prefers `psutil.disk_partitions(all=False)` with Win32 `kernel32.dll` fallback,
+    uses `shutil.disk_usage` / `psutil.disk_usage`, and skips unready drives cleanly.
+    """
+    candidates: list[tuple[str, str, str]] = []  # (mount, fs_hint, opts)
+    seen: set[str] = set()
+
+    try:
+        for part in psutil.disk_partitions(all=False):
+            mp = str(part.mountpoint or "").strip()
+            if not mp:
+                continue
+            key = mp.upper()
+            if key in seen:
+                continue
+            seen.add(key)
+            candidates.append((mp, str(part.fstype or "").strip(), str(part.opts or "").lower()))
+    except Exception:
+        pass
+
+    if not candidates and _OS == "Windows":
+        for mp in _win_logical_mounts():
+            key = mp.upper()
+            if key not in seen:
+                seen.add(key)
+                candidates.append((mp, "", ""))
+
+    drives: list[dict[str, Any]] = []
+    for mount, fs_hint, opts in candidates:
+        if "cdrom" in opts:
+            continue
+        if _OS == "Windows":
+            drive_type = _win_drive_type(mount)
+        elif "removable" in opts:
+            drive_type = "Removable"
+        elif "remote" in opts or "nfs" in fs_hint.lower() or "cifs" in fs_hint.lower():
+            drive_type = "Network"
+        else:
+            drive_type = "Fixed"
+
+        if drive_type == "Optical":
+            continue
+        if drive_type == "Network" and not include_network:
+            continue
+
+        try:
+            usage = shutil.disk_usage(mount)
+            total_b = int(usage.total)
+            used_b = int(usage.used)
+            free_b = int(usage.free)
+        except (PermissionError, OSError):
+            continue
+
+        if total_b <= 0:
+            continue
+
+        vol_label, vol_fs = _win_volume_info(mount)
+        label = vol_label or ("Removable" if drive_type == "Removable" else "Local Disk")
+        fs_type = vol_fs or fs_hint or ""
+
+        gb_div = 1024.0 ** 3
+        total_gb = round(total_b / gb_div, 1)
+        used_gb = round(used_b / gb_div, 1)
+        free_gb = round(free_b / gb_div, 1)
+        pct = round(max(0.0, min(100.0, (used_b / float(total_b)) * 100.0)), 1)
+
+        if pct >= 90.0:
+            status = "critical"
+        elif pct >= 75.0:
+            status = "warn"
+        else:
+            status = "ok"
+
+        letter = mount[:2].upper() if len(mount) >= 2 and mount[1] == ":" else mount
+        drives.append({
+            "mount": mount,
+            "letter": letter,
+            "label": label,
+            "drive_type": drive_type,
+            "fs_type": fs_type,
+            "total_bytes": total_b,
+            "used_bytes": used_b,
+            "free_bytes": free_b,
+            "total_gb": total_gb,
+            "used_gb": used_gb,
+            "free_gb": free_gb,
+            "percent": pct,
+            "status": status,
+        })
+
+    drives.sort(key=lambda d: (_DRIVE_TYPE_ORDER.get(d["drive_type"], 9), d["letter"]))
+    return drives
+
+
+def format_storage_summary(
+    drive: str | None = None,
+    drives: list[dict[str, Any]] | None = None,
+) -> str:
+    """Return a concise voice-ready storage summary for all drives or one letter."""
+    items = collect_storage_drives() if drives is None else list(drives)
+    if not items:
+        return "No readable storage drives were detected."
+
+    if drive:
+        req = str(drive).strip().upper().rstrip("\\/")
+        if len(req) == 1 and req.isalpha():
+            req = f"{req}:"
+        matched = [
+            d for d in items
+            if d["letter"].upper() == req
+            or d["mount"].upper().rstrip("\\/") == req
+            or (len(req) >= 2 and req in d["label"].upper())
+        ]
+        if not matched:
+            avail = ", ".join(d["letter"] for d in items)
+            return f"Drive {req} was not found. Available drives: {avail}."
+        d = matched[0]
+        warn = " Warning: running low on space." if d["percent"] >= 85.0 else ""
+        return (
+            f"Drive {d['letter']} ({d['label']}) is {d['percent']:.0f}% full — "
+            f"{format_size_gb(d['free_gb'])} free out of {format_size_gb(d['total_gb'])}.{warn}"
+        )
+
+    parts: list[str] = []
+    low_letters: list[str] = []
+    for d in items:
+        parts.append(
+            f"{d['letter']} {d['label']} is {d['percent']:.0f}% used "
+            f"({format_size_gb(d['free_gb'])} free of {format_size_gb(d['total_gb'])})"
+        )
+        if d["percent"] >= 85.0:
+            low_letters.append(d["letter"])
+    summary = "Storage status: " + "; ".join(parts) + "."
+    if low_letters:
+        summary += f" Low space alert on {', '.join(low_letters)}."
+    return summary
+
+
 class SystemMetricsCollector:
-    """Thread-safe daemon collecting CPU, memory, disk, GPU, temp, network, and windows."""
+    """Thread-safe daemon collecting CPU, memory, disk, drives, GPU, temp, network, and windows."""
 
     def __init__(self, disk_path: str | None = None, history_len: int = 36):
         self.cpu = 0.0
@@ -173,12 +400,14 @@ class SystemMetricsCollector:
         self.uptime_hm = (0, 0)
         self.proc_count = 0
         self.windows: list[str] | None = []
+        self.drives: list[dict[str, Any]] = []
 
         self._disk_path = disk_path or (Path.home().anchor or "/")
         self._net_history: deque[float] = deque([0.0] * history_len, maxlen=history_len)
         self._net_rx_history: deque[float] = deque([0.0] * 40, maxlen=40)
         self._net_tx_history: deque[float] = deque([0.0] * 40, maxlen=40)
         self._lock = threading.Lock()
+        self._stop_evt = threading.Event()
         self._last_net = self._safe_net_io()
         self._last_net_t = time.monotonic()
         self._tick = 0
@@ -201,12 +430,21 @@ class SystemMetricsCollector:
             return None
 
     def _loop(self) -> None:
-        while self._running:
+        while self._running and not self._stop_evt.is_set():
             try:
                 self._update()
             except Exception:
                 pass
-            time.sleep(1.5)
+            if self._stop_evt.wait(1.5):
+                break
+
+    def stop(self) -> None:
+        self._running = False
+        self._stop_evt.set()
+
+    def get_storage_drives(self) -> list[dict[str, Any]]:
+        with self._lock:
+            return [dict(d) for d in self.drives]
 
     def _update(self) -> None:
         self._tick += 1
@@ -254,6 +492,12 @@ class SystemMetricsCollector:
         if self._tick == 1 or self._tick % 2 == 0:
             windows_val = _probe_open_windows()
 
+        # Refresh mounted storage drives on a slower cadence (~13.5s) to avoid
+        # hammering slow/removable drives every 1.5s.
+        drives_val = self.drives
+        if self._tick == 1 or self._tick % 9 == 0:
+            drives_val = collect_storage_drives()
+
         with self._lock:
             self.cpu = float(cpu)
             self.mem = float(mem)
@@ -269,6 +513,7 @@ class SystemMetricsCollector:
             self.uptime_hm = (up_h, up_m)
             self.proc_count = proc_count
             self.windows = windows_val
+            self.drives = drives_val
 
     def _get_gpu(self) -> float:
         try:
@@ -352,6 +597,7 @@ class SystemMetricsCollector:
                 "uptime_hm":   self.uptime_hm,
                 "proc_count":  self.proc_count,
                 "windows":     list(self.windows) if self.windows is not None else None,
+                "drives":      [dict(d) for d in self.drives],
             }
 
 
@@ -588,6 +834,13 @@ class SystemsPanelWidget(NeuronPanelCard):
         else:
             self.gauge_gpu.set_value(0.0, "N/A", available=False)
         self.gauge_disk.set_value(disk, f"{disk:.0f}%", available=True)
+        drives = snap.get("drives") or []
+        if drives:
+            tip = " · ".join(
+                f"{d['letter']} {d['percent']:.0f}% ({format_size_gb(d['free_gb'])} free)"
+                for d in drives
+            )
+            self.gauge_disk.setToolTip(f"DISK: {tip}")
 
         self._uptime_lbl.setText(f"UP {up_h:02d}:{up_m:02d}")
         self._proc_lbl.setText(f"PROC {procs}" if procs > 0 else "PROC --")
@@ -602,6 +855,227 @@ class SystemsPanelWidget(NeuronPanelCard):
             self._uptime_lbl.setStyleSheet(f"color: {theme['GREEN']}; background: transparent; border: none;")
             self._proc_lbl.setStyleSheet(f"color: {theme['TEXT_MED']}; background: transparent; border: none;")
             self._tmp_lbl.setStyleSheet(f"color: {theme['TEXT_DIM']}; background: transparent; border: none;")
+
+
+class _DriveRowWidget(QWidget):
+    """Compact QPainter storage drive row with hairline usage bar and click-to-open."""
+
+    def __init__(self, drive: dict[str, Any], theme: dict[str, str], parent: QWidget | None = None):
+        super().__init__(parent)
+        self._drive = dict(drive)
+        self._theme = dict(theme)
+        self._hovered = False
+        self.setFixedHeight(44)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setMouseTracking(True)
+        self._update_tooltip()
+
+    def set_drive(self, drive: dict[str, Any]) -> None:
+        self._drive = dict(drive)
+        self._update_tooltip()
+        self.update()
+
+    def apply_theme(self, theme: dict[str, str]) -> None:
+        self._theme = dict(theme)
+        self.update()
+
+    def _update_tooltip(self) -> None:
+        d = self._drive
+        fs = d.get("fs_type") or "N/A"
+        self.setToolTip(
+            f"{d.get('mount', '')}  {d.get('label', 'Local Disk')}\n"
+            f"Type: {d.get('drive_type', 'Fixed')} · FS: {fs}\n"
+            f"Used: {format_size_gb(d.get('used_gb', 0.0))} / {format_size_gb(d.get('total_gb', 0.0))} "
+            f"({d.get('percent', 0.0):.1f}%)\n"
+            f"Free: {format_size_gb(d.get('free_gb', 0.0))}\n"
+            f"Click to open in File Explorer"
+        )
+
+    def enterEvent(self, event) -> None:
+        self._hovered = True
+        self.update()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event) -> None:
+        self._hovered = False
+        self.update()
+        super().leaveEvent(event)
+
+    def mousePressEvent(self, event) -> None:
+        if event.button() == Qt.MouseButton.LeftButton:
+            mount = str(self._drive.get("mount", "") or "")
+            if mount:
+                def _open() -> None:
+                    try:
+                        if _OS == "Windows":
+                            subprocess.Popen(
+                                ["explorer.exe", mount],
+                                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000),
+                            )
+                        elif _OS == "Darwin":
+                            subprocess.Popen(["open", mount])
+                        else:
+                            subprocess.Popen(["xdg-open", mount])
+                    except Exception:
+                        pass
+                threading.Thread(target=_open, daemon=True).start()
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+    def paintEvent(self, _) -> None:
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        t = self._theme
+        d = self._drive
+        w, h = float(self.width()), float(self.height())
+
+        status = str(d.get("status", "ok"))
+        pct = max(0.0, min(100.0, float(d.get("percent", 0.0))))
+        if status == "critical":
+            bar_col = t["RED"]
+        elif status == "warn":
+            bar_col = t["ACC"]
+        else:
+            bar_col = t["PRI"]
+
+        # Subtle hover/glass backing
+        bg_alpha = 230 if self._hovered else 165
+        border_col = t["BORDER_B"] if self._hovered else t["BORDER"]
+        p.setBrush(QBrush(qcol(t["PANEL2"], bg_alpha)))
+        p.setPen(QPen(qcol(border_col, 190 if self._hovered else 140), 1.0))
+        p.drawRoundedRect(QRectF(0.5, 0.5, w - 1.0, h - 1.0), 6.0, 6.0)
+
+        # Top line: "C: Windows" + type tag + right-aligned "81%"
+        letter = str(d.get("letter", ""))
+        label = str(d.get("label", "Local Disk"))
+        short_lbl = label if len(label) <= 13 else label[:11] + "…"
+        type_tag = "USB" if d.get("drive_type") == "Removable" else str(d.get("drive_type", "FIXED")).upper()
+
+        p.setFont(mono_font(7, bold=True))
+        p.setPen(QPen(qcol(t["WHITE"]), 1))
+        p.drawText(QRectF(7.0, 4.0, w - 82.0, 14.0), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, f"{letter} {short_lbl}")
+
+        p.setFont(mono_font(6, bold=True))
+        p.setPen(QPen(qcol(t["TEXT_DIM"]), 1))
+        p.drawText(QRectF(w - 86.0, 4.0, 42.0, 14.0), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, type_tag)
+
+        p.setFont(mono_font(7, bold=True))
+        p.setPen(QPen(qcol(bar_col), 1))
+        p.drawText(QRectF(w - 42.0, 4.0, 35.0, 14.0), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, f"{pct:.0f}%")
+
+        # Middle hairline progress bar
+        bx, by, bw, bh = 7.0, 21.0, max(20.0, w - 14.0), 5.0
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QBrush(qcol(t["BAR_BG"], 240)))
+        p.drawRoundedRect(QRectF(bx, by, bw, bh), 2.5, 2.5)
+        if pct > 0.5:
+            fw = max(4.0, bw * (pct / 100.0))
+            p.setBrush(QBrush(qcol(bar_col, 235)))
+            p.drawRoundedRect(QRectF(bx, by, fw, bh), 2.5, 2.5)
+
+        # Bottom micro detail line: "192.4 / 237.5 GB · 45.1 GB free" + FS tag
+        used_txt = format_size_gb(d.get("used_gb", 0.0)).replace(" GB", "").replace(" TB", "T")
+        tot_txt = format_size_gb(d.get("total_gb", 0.0))
+        free_txt = format_size_gb(d.get("free_gb", 0.0))
+        fs_txt = str(d.get("fs_type", "") or "").upper()
+        p.setFont(mono_font(6))
+        p.setPen(QPen(qcol(t["TEXT_MED"]), 1))
+        p.drawText(
+            QRectF(7.0, 28.0, w - 46.0, 13.0),
+            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+            f"{used_txt}/{tot_txt} · {free_txt} free",
+        )
+        if fs_txt:
+            p.setPen(QPen(qcol(t["TEXT_DIM"]), 1))
+            p.drawText(
+                QRectF(w - 42.0, 28.0, 35.0, 13.0),
+                Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
+                fs_txt[:5],
+            )
+
+
+class StoragePanelWidget(NeuronPanelCard):
+    """STORAGE panel displaying mounted system drives with live usage bars."""
+
+    def __init__(self, theme: dict[str, str] | None = None, parent: QWidget | None = None):
+        super().__init__("STORAGE", meta="SCANNING", theme=theme, parent=parent)
+        self._drive_widgets: dict[str, _DriveRowWidget] = {}
+
+        self._scroll = QScrollArea()
+        self._scroll.setWidgetResizable(True)
+        self._scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self._scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self._scroll.setMaximumHeight(152)
+
+        self._list_container = QWidget()
+        self._list_container.setStyleSheet("background: transparent;")
+        self._list_lay = QVBoxLayout(self._list_container)
+        self._list_lay.setContentsMargins(0, 0, 2, 0)
+        self._list_lay.setSpacing(5)
+        self._scroll.setWidget(self._list_container)
+        self.body_layout.addWidget(self._scroll)
+
+        self._empty_lbl = QLabel("Scanning storage drives…")
+        self._empty_lbl.setFont(mono_font(7))
+        self.body_layout.addWidget(self._empty_lbl)
+
+        self.apply_theme(self._theme)
+
+    def update_drives(self, drives: list[dict[str, Any]] | None) -> None:
+        items = list(drives or [])
+        if not items:
+            self._scroll.hide()
+            self._empty_lbl.setText("No readable drives detected")
+            self._empty_lbl.show()
+            self.set_meta("0 DRIVES", self._theme["TEXT_DIM"])
+            return
+
+        self._empty_lbl.hide()
+        self._scroll.show()
+
+        current_keys = [str(d.get("mount", "")) for d in items]
+        existing_keys = list(self._drive_widgets.keys())
+        if existing_keys != current_keys:
+            for k in existing_keys:
+                w = self._drive_widgets.pop(k)
+                self._list_lay.removeWidget(w)
+                w.deleteLater()
+            for d in items:
+                k = str(d.get("mount", ""))
+                row = _DriveRowWidget(d, theme=self._theme)
+                self._drive_widgets[k] = row
+                self._list_lay.addWidget(row)
+        else:
+            for d in items:
+                k = str(d.get("mount", ""))
+                if k in self._drive_widgets:
+                    self._drive_widgets[k].set_drive(d)
+
+        # Keep panel height snug for 1-3 drives, scrollable beyond 3
+        row_h = min(len(items), 3) * 49
+        self._scroll.setFixedHeight(max(48, row_h))
+
+        low_cnt = sum(1 for d in items if d.get("status") in ("warn", "critical"))
+        crit_cnt = sum(1 for d in items if d.get("status") == "critical")
+        plural = "DRIVE" if len(items) == 1 else "DRIVES"
+        if low_cnt > 0:
+            col = self._theme["RED"] if crit_cnt > 0 else self._theme["ACC"]
+            self.set_meta(f"{len(items)} {plural} · {low_cnt} LOW", col)
+        else:
+            self.set_meta(f"{len(items)} {plural}", self._theme["PRI"])
+
+    def apply_theme(self, theme: dict[str, str]) -> None:
+        super().apply_theme(theme)
+        if hasattr(self, "_scroll"):
+            self._scroll.setStyleSheet(
+                f"QScrollArea {{ background: transparent; border: none; }} "
+                f"{build_scrollbar_stylesheet(theme, width=4)}"
+            )
+            self._empty_lbl.setStyleSheet(f"color: {theme['TEXT_DIM']}; background: transparent; border: none;")
+            for row in self._drive_widgets.values():
+                row.apply_theme(theme)
 
 
 class WindowsPanelWidget(NeuronPanelCard):

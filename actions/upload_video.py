@@ -144,7 +144,7 @@ def _generate_caption(brief: str) -> str:
             "- Plain text only â€” no quotes, no markdown, no explanations.\n"
             "- Maximum 3500 characters total."
         )
-        r = client.models.generate_content(model="gemini-flash-latest", contents=prompt)
+        r = client.models.generate_content(model="gemini-3.5-flash-lite", contents=prompt)
         caption = (r.text or "").strip()
         return caption[:3900] if caption else brief
     except Exception as e:
@@ -157,13 +157,14 @@ def _run_upload_flow(brief: str, caption_holder: dict,
     _require_pyautogui()
     w, h = pyautogui.size()
 
-    # Open Opera GX exactly like a human would (Win key -> type -> Enter)
-    pyautogui.press("win")
-    time.sleep(0.7)
-    pyautogui.write("opera gx", interval=0.05)
-    time.sleep(0.9)
-    pyautogui.press("enter")
-    time.sleep(3.0)  # give Opera GX time to come to the foreground
+    # Open Opera GX silently via open_app (no visible Win key / Start Menu flash)
+    try:
+        from actions.open_app import open_app as _silent_open_app
+
+        _silent_open_app(parameters={"app_name": "Opera GX"})
+    except Exception:
+        pass
+    time.sleep(2.5)  # give Opera GX time to come to the foreground
 
     # New tab -> TikTok Studio upload page
     pyautogui.hotkey("ctrl", "t")

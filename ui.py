@@ -88,6 +88,7 @@ from gui.neuron_theme import (
 from gui.telemetry_panels import (
     NetworkSparklineWidget,
     NeuronPanelCard,
+    StoragePanelWidget,
     SystemMetricsCollector,
     SystemsPanelWidget,
     TasksPanelWidget,
@@ -2481,6 +2482,8 @@ class MainWindow(QMainWindow):
     def _update_metrics(self) -> None:
         snap = _metrics.snapshot()
         self._systems_panel.update_metrics(snap)
+        if hasattr(self, "_storage_panel"):
+            self._storage_panel.update_drives(snap.get("drives"))
         self._windows_panel.update_windows(snap.get("windows"))
         self._network_panel.update_network(snap)
         try:
@@ -2598,11 +2601,13 @@ class MainWindow(QMainWindow):
         lay.setSpacing(8)
 
         self._systems_panel = SystemsPanelWidget(theme=_ACTIVE_THEME)
+        self._storage_panel = StoragePanelWidget(theme=_ACTIVE_THEME)
         self._windows_panel = WindowsPanelWidget(theme=_ACTIVE_THEME)
         self._network_panel = NetworkSparklineWidget(theme=_ACTIVE_THEME)
         self._tasks_panel = TasksPanelWidget(theme=_ACTIVE_THEME)
 
         lay.addWidget(self._systems_panel)
+        lay.addWidget(self._storage_panel)
         lay.addWidget(self._windows_panel)
         lay.addWidget(self._network_panel)
         lay.addWidget(self._tasks_panel)

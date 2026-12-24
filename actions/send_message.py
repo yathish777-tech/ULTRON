@@ -1,4 +1,5 @@
 import json
+import re
 import subprocess
 import sys
 import time
@@ -69,13 +70,10 @@ def _open_app(app_name: str) -> bool:
 
     try:
         if os_name == "windows":
-            pyautogui.press("win")
-            time.sleep(0.5)
-            _paste_text(app_name)
-            time.sleep(0.6)
-            pyautogui.press("enter")
-            time.sleep(2.5)
-            return True
+            from actions.open_app import open_app as _silent_open_app
+
+            res = _silent_open_app(parameters={"app_name": app_name})
+            return not res.lower().startswith(("could not", "failed", "unsupported"))
 
         elif os_name == "mac":
             result = subprocess.run(
@@ -149,8 +147,93 @@ def _desktop_send(app_name: str, receiver: str, message: str) -> str:
     time.sleep(0.3)
     return f"Message sent to {receiver} via {app_name}."
 
+def _get_identity() -> tuple[str, str]:
+    try:
+        from memory.config_manager import get_assistant_name, get_owner_name
+
+        return get_assistant_name() or "VISION", get_owner_name() or "User"
+    except Exception:
+        return "VISION", "User"
+
+
+def _extract_busy_timeframe(text_low: str) -> str:
+    """Return compact timeframe token (e.g. '1hr', '2hrs', '30 mins') or '' if unspecified."""
+    if re.search(r"\b(?:1\s*h(?:r|rs|our|ours)?|one\s+hour|oru\s+mani\s+neram)\b", text_low):
+        return "1hr"
+    m_hr = re.search(r"\b(\d+)\s*(?:hr|hrs|hour|hours)\b", text_low)
+    if m_hr:
+        n = m_hr.group(1)
+        return "1hr" if n == "1" else f"{n}hrs"
+    m_min = re.search(r"\b(\d+)\s*(?:min|mins|minute|minutes)\b", text_low)
+    if m_min:
+        n = m_min.group(1)
+        return "1 min" if n == "1" else f"{n} mins"
+    if re.search(r"\b(?:half\s+an?\s+hour|arai\s+mani)\b", text_low):
+        return "30 mins"
+    return ""
+
+
+def compose_whatsapp_message(receiver: str, raw_message: str) -> str:
+    """
+    Strip leaked English/Tamil/Tanglish command wrappers and enforce the exact
+    third-person assistant format for busy / contact-later messages.
+    Normal direct messages ('Hi', 'Reached home', 'Call me', 'Ok') pass through untouched.
+    """
+    msg = re.sub(r"\s+", " ", str(raw_message or "")).strip()
+    if not msg:
+        return ""
+
+    assistant_name, owner_name = _get_identity()
+    low = msg.lower()
+
+    # Strip leaked command wrappers first
+    rec_esc = re.escape((receiver or "").strip())
+    wrapper_patterns = [
+        rf",?\s*\b{rec_esc}\s+(?:kita|kitta)\s+(?:solla|sola|sollu)\s*(?:sonna|sonnen|solunga|sollunga)?\.?$" if rec_esc else r"",
+        r",?\s*\b(?:avan|ava|avanga)\s+(?:kita|kitta)\s+(?:solla|sola|sollu)\s*(?:sonna|sonnen)?\.?$",
+        rf",?\s*\b{rec_esc}\s+ku\s+(?:message|msg|sollu|send)\s*(?:pannu|panu|anuppu)?\.?$" if rec_esc else r"",
+        rf"^(?:tell|ask|message|text)\s+{rec_esc}\s+(?:that|saying)\s+" if rec_esc else r"",
+        rf"^send\s+(?:a\s+message\s+)?to\s+{rec_esc}\s+saying\s+" if rec_esc else r"",
+    ]
+    cleaned = msg
+    for pat in wrapper_patterns:
+        if pat:
+            cleaned = re.sub(pat, "", cleaned, flags=re.IGNORECASE).strip(" ,.-")
+    cleaned = cleaned or msg
+    low_clean = cleaned.lower()
+
+    # Detect busy / contact-later intent (English, Tanglish, Tamil, or legacy template)
+    is_legacy_tpl = "your vision personal assistant" in low or (
+        "i'm busy right now" in low and "assistant" in low
+    )
+    busy_markers = (
+        "busy", "busy ya iruken", "busya iruken", "busy ah iruken",
+        "பிஸி", "வேலையில இருக்கேன்",
+    )
+    later_markers = (
+        "aprm message", "arpm message", "appuram message", "apram message",
+        "aprm pesuren", "arpm pesuren", "oru mani neram",
+        "message in ", "contact later", "call later", "text later", "message later",
+        "அப்புறம்",
+    )
+    if is_legacy_tpl or any(k in low_clean for k in busy_markers) or any(k in low_clean for k in later_markers):
+        tf = _extract_busy_timeframe(low)
+        if tf:
+            return (
+                f"I am {assistant_name}, {owner_name}'s personal AI Assistant, "
+                f"he is busy right now, he will contact you after {tf}."
+            )
+        return (
+            f"I am {assistant_name}, {owner_name}'s personal AI Assistant, "
+            f"he is busy right now, he will contact you later."
+        )
+
+    return cleaned
+
+
 def _send_whatsapp(receiver: str, message: str) -> str:
-    return _desktop_send("WhatsApp", receiver, message)
+    composed = compose_whatsapp_message(receiver, message)
+    return _desktop_send("WhatsApp", receiver, composed)
 
 def _send_telegram(receiver: str, message: str) -> str:
     return _desktop_send("Telegram", receiver, message)
@@ -259,9 +342,21 @@ def send_message(
     except Exception as e:
         result = f"Could not send message: {e}"
 
-    print(f"[SendMessage] {'✅' if 'sent' in result.lower() else '❌'} {result}")
+    ok_sent = "sent" in result.lower() and "could not" not in result.lower()
+    print(f"[SendMessage] {'✅' if ok_sent else '❌'} {result}")
     if player:
         player.write_log(f"[msg] {result}")
+        if hasattr(player, "show_island_toast"):
+            try:
+                plat_lbl = platform.strip().title() if platform else "Message"
+                toast_msg = (
+                    f"{plat_lbl} sent to {receiver}"
+                    if ok_sent
+                    else f"{plat_lbl} send failed: {result[:36]}"
+                )
+                player.show_island_toast(toast_msg[:56])
+            except Exception:
+                pass
 
     return result
 
