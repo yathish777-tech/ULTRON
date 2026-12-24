@@ -8,6 +8,7 @@ editable routines (`Coding Mode`, `Night Mode`, `Wrap Up`).
 """
 from __future__ import annotations
 
+import threading
 from typing import Any, Callable, Optional
 
 from PyQt6.QtCore import Qt, pyqtSignal
@@ -52,17 +53,19 @@ class WorkModesDialog(QDialog):
     """PyQt6 editor & runner for VISION Work Modes and workflow routines."""
 
     run_requested = pyqtSignal(str)
+    _run_done_sig = pyqtSignal(str)
 
     def __init__(
         self,
         theme: dict[str, str] | None = None,
-        on_run: Optional[Callable[[str], None]] = None,
+        on_run: Optional[Callable[[str], Any]] = None,
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
         self._theme = dict(theme or NEURON_THEME)
         self._on_run = on_run
         self._modes: list[dict[str, Any]] = []
+        self._run_done_sig.connect(self._on_run_finished)
 
         self.setWindowTitle("VISION — Work Modes & Routines")
         self.setMinimumSize(660, 520)
@@ -352,12 +355,35 @@ class WorkModesDialog(QDialog):
             self.reload_modes()
             self._status_lbl.setText(f"Deleted '{name}'.")
 
+    def _on_run_finished(self, summary: str) -> None:
+        short = (summary or "Done.").strip()
+        if len(short) > 48:
+            short = short[:45] + "..."
+        self._status_lbl.setText(short)
+        self._run_btn.setEnabled(True)
+
     def _run_current(self) -> None:
         name = self._name_in.text().strip()
         if not name:
             self._status_lbl.setText("Select or save a mode first.")
             return
         self.run_requested.emit(name)
-        if self._on_run is not None:
-            self._on_run(name)
         self._status_lbl.setText(f"Running '{name}'...")
+        if self._on_run is None:
+            return
+        self._run_btn.setEnabled(False)
+        cb = self._on_run
+
+        def _worker() -> None:
+            try:
+                res = cb(name)
+                msg = str(res) if res else f"Finished '{name}'."
+            except Exception as exc:
+                msg = f"Failed: {exc}"
+            self._run_done_sig.emit(msg)
+
+        threading.Thread(
+            target=_worker,
+            name=f"vision-mode-{name[:20]}",
+            daemon=True,
+        ).start()

@@ -1688,6 +1688,9 @@ class MainWindow(QMainWindow):
     _cam_frame_sig = pyqtSignal(bytes)        # live camera frame -> HUD area
     _clipboard_sig = pyqtSignal(str)          # clipboard text changed (thread-safe)
     _phone_connected_sig = pyqtSignal()       # thread-safe remote connection indicator
+    _island_mode_sig = pyqtSignal(str)        # thread-safe Dynamic Island mode switch
+    _task_history_sig = pyqtSignal()          # thread-safe Task History refresh
+    _work_modes_open_sig = pyqtSignal()       # thread-safe open Work Modes dialog
 
     def __init__(self, face_path: str):
         super().__init__()
@@ -1899,6 +1902,9 @@ class MainWindow(QMainWindow):
         self._cam_stream_sig.connect(self._on_cam_stream)
         self._cam_frame_sig.connect(self._on_cam_frame)
         self._clipboard_sig.connect(self._show_clipboard_panel)
+        self._island_mode_sig.connect(self._apply_island_mode_slot)
+        self._task_history_sig.connect(self._apply_refresh_task_history)
+        self._work_modes_open_sig.connect(self._open_work_modes)
         self._phone_connected_sig.connect(self._on_phone_connected_slot)
         self._cam_stop = threading.Event()
 
@@ -3163,17 +3169,32 @@ class MainWindow(QMainWindow):
             self._island.hide()
         self._update_island_btn(self._island_enabled)
 
+    def _apply_island_mode_slot(self, mode: str) -> str:
+        island = self._ensure_island()
+        resolved = island.set_mode(mode, emit=True)
+        if not self._island_enabled:
+            self._set_dynamic_island_visible(True, persist=True)
+        return resolved
+
+    def _apply_refresh_task_history(self) -> None:
+        try:
+            from memory.task_history import list_tasks
+
+            hist = list_tasks(4)
+            if hist:
+                self._tasks_panel.update_history(hist)
+        except Exception:
+            pass
+
     def _open_work_modes(self) -> None:
         from gui.work_modes_panel import WorkModesDialog
         from memory.work_modes import run_mode
-        import threading
 
-        def _exec(mode_name: str) -> None:
-            def _worker() -> None:
-                amb = getattr(self, "_ambient_player", None)
-                summary = run_mode(mode_name, ui=self._vision_ui_ref(), ambient_player=amb)
-                self._log.append_log(f"SYS: [MODE] {summary}")
-            threading.Thread(target=_worker, daemon=True).start()
+        def _exec(mode_name: str) -> str:
+            amb = getattr(self, "_ambient_player", None)
+            ui_ref = self._vision_ui_ref()
+            summary = run_mode(mode_name, ui=ui_ref, ambient_player=amb)
+            return summary
 
         dlg = WorkModesDialog(theme=_ACTIVE_THEME, on_run=_exec, parent=self)
         dlg.show()
@@ -3900,12 +3921,17 @@ class VISIONUI:
         self._win.set_global_ptt_hint(binding_display)
 
     def set_island_mode(self, mode: str) -> str:
-        """Switch Dynamic Island size between 'small', 'medium', and 'large'."""
-        island = self._win._ensure_island()
-        resolved = island.set_mode(mode, emit=True)
-        if not self._win._island_enabled:
-            self._win._set_dynamic_island_visible(True, persist=True)
-        return resolved
+        """Thread-safe switch of Dynamic Island size between 'small', 'medium', and 'large'."""
+        norm = (mode or "medium").strip().lower()
+        if norm not in ("small", "medium", "large"):
+            norm = "medium"
+        from PyQt6.QtCore import QThread
+
+        app = QApplication.instance()
+        if app is None or QThread.currentThread() == app.thread():
+            return self._win._apply_island_mode_slot(norm)
+        self._win._island_mode_sig.emit(norm)
+        return norm
 
     def show_island_toast(self, text: str) -> None:
         """Thread-safe status snippet update on the Dynamic Island."""
@@ -3913,20 +3939,19 @@ class VISIONUI:
             self._win._island.show_toast_threadsafe(text)
 
     def refresh_task_history(self) -> None:
-        """Refresh the TASKS panel with latest persisted Task History entries."""
-        try:
-            from memory.task_history import list_tasks
-
-            hist = list_tasks(4)
-            if hist:
-                self._win._tasks_panel.update_history(hist)
-        except Exception:
-            pass
+        """Thread-safe refresh of the TASKS panel with latest persisted Task History entries."""
+        self._win._task_history_sig.emit()
 
     def set_ambient_player(self, player_obj) -> None:
         """Attach the AmbientAudioPlayer so HUD/Island toggles control it."""
         self._win._ambient_player = player_obj
 
     def open_work_modes(self) -> None:
-        """Open the Work Modes & Routines editor dialog."""
-        self._win._open_work_modes()
+        """Thread-safe open of the Work Modes & Routines editor dialog."""
+        from PyQt6.QtCore import QThread
+
+        app = QApplication.instance()
+        if app is None or QThread.currentThread() == app.thread():
+            self._win._open_work_modes()
+        else:
+            self._win._work_modes_open_sig.emit()
